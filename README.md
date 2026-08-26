@@ -1,9 +1,9 @@
 ## Updating the Library
 
-After modifying `src/cfd_grid/grid.py`, commit and push your changes to GitHub:
+After modifying `src/msh_grid/*_class.py`, commit and push your changes to GitHub:
 
 ```bash
-cd ~/Documents/Carlos/PhD/Software/myclasses/cfd-grid
+cd ~/Documents/Carlos/PhD/Software/myclasses/msh-grid
 
 git status
 git add .
@@ -26,17 +26,19 @@ you **do not need to reinstall the package** after modifying the source code.
 The editable installation points directly to your local source:
 
 ```text
-cfd-grid/
+msh-grid/
 └── src/
-    └── cfd_grid/
+    └── msh_grid/
         ├── __init__.py
-        └── grid.py
+        └── msh_class.py
+        └── cfd_class.py
+        └── fem_class.py
 ```
 
-Therefore, after modifying `grid.py`, the updated class is immediately available:
+Therefore, after modifying `*_class.py`, the updated class is immediately available:
 
 ```python
-from cfd_grid import CFDGrid
+from msh_grid import Mesh
 ```
 
 ### Releasing a new version
