@@ -65,3 +65,22 @@ git add .
 git commit -m "Describe your changes"
 git push
 ```
+                    SimModel
+                       │
+             ┌─────────┴─────────┐
+             │                   │
+           FEMMesh             CFDMesh
+             │                   │
+       ┌─────┴─────┐       ┌─────┴─────┐
+       │           │       │           │
+    reader     operations reader    operations
+       │           │       │           │
+       │           │       │           │
+    FEM data   algorithms CFD data  algorithms
+                       │
+                       │
+                  coupling/
+                       │
+              ┌────────┴────────┐
+              │                 │
+          alignment          mapping
