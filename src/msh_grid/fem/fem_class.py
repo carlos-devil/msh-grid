@@ -1,4 +1,3 @@
-
 import os
 import numpy as np
 import pyvista as pv
@@ -9,250 +8,9 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Tuple
 
-# ─── VTK cell-type map ────────────────────────────────────────────────────────
-vtk_cell_map = {
-    # --- beams ---
-    "B31"  : CellType.LINE,
-    "B32"  : CellType.QUADRATIC_EDGE,
-    # --- shells / membranes (2-D) ---
-    "S3"   : CellType.TRIANGLE,
-    "S3R"  : CellType.TRIANGLE,
-    "S4"   : CellType.QUAD,
-    "S4R"  : CellType.QUAD,
-    "S6"   : CellType.QUADRATIC_TRIANGLE,
-    "S8"   : CellType.QUADRATIC_QUAD,
-    "S8R"  : CellType.QUADRATIC_QUAD,
-    "CPS3" : CellType.TRIANGLE,        # plane-stress tri
-    "CPS4" : CellType.QUAD,            # plane-stress quad
-    "CPS4R": CellType.QUAD,
-    "CPS6" : CellType.QUADRATIC_TRIANGLE,
-    "CPS8" : CellType.QUADRATIC_QUAD,
-    "CPS8R": CellType.QUADRATIC_QUAD,
-    "CPE3" : CellType.TRIANGLE,        # plane-strain tri
-    "CPE4" : CellType.QUAD,
-    "CPE4R": CellType.QUAD,
-    "CPE6" : CellType.QUADRATIC_TRIANGLE,
-    "CPE8" : CellType.QUADRATIC_QUAD,
-    "CPE8R": CellType.QUADRATIC_QUAD,
-    "TRI3" : CellType.TRIANGLE,        # generic alias
-    "TRI6" : CellType.QUADRATIC_TRIANGLE,
-    # --- continuum (3-D) ---
-    "C3D4" : CellType.TETRA,
-    "C3D6" : CellType.WEDGE,
-    "C3D8" : CellType.HEXAHEDRON,
-    "C3D10": CellType.QUADRATIC_TETRA,
-    "C3D15": CellType.QUADRATIC_WEDGE,
-    "C3D20": CellType.QUADRATIC_HEXAHEDRON,
-}
-
-# ─── nodes per element ────────────────────────────────────────────────────────
-elType_nconn = {
-    # beams
-    "B31"  : 2,
-    "B32"  : 3,
-    # shells / membranes
-    "S3"   : 3,
-    "S3R"  : 3,
-    "S4"   : 4,
-    "S4R"  : 4,
-    "S6"   : 6,
-    "S8"   : 8,
-    "S8R"  : 8,
-    "CPS3" : 3,
-    "CPS4" : 4,
-    "CPS4R": 4,
-    "CPS6" : 6,
-    "CPS8" : 8,
-    "CPS8R": 8,
-    "CPE3" : 3,
-    "CPE4" : 4,
-    "CPE4R": 4,
-    "CPE6" : 6,
-    "CPE8" : 8,
-    "CPE8R": 8,
-    "TRI3" : 3,
-    "TRI6" : 6,
-    # continuum
-    "C3D4" : 4,
-    "C3D6" : 6,
-    "C3D8" : 8,
-    "C3D10": 10,
-    "C3D15": 15,
-    "C3D20": 20,
-}
-
-# ─── face connectivity ────────────────────────────────────────────────────────
-# Beams have no faces (line elements).
-# Shells/2-D elements ARE their own face — the face is the element itself.
-# Continuum faces follow CalculiX S1-SN face numbering.
-elType_faces = {
-    # beams — no faces
-    "B31"  : [],
-    "B32"  : [],
-
-    # shells: single face = element itself (linear)
-    "S3"   : [[0, 1, 2]],
-    "S3R"  : [[0, 1, 2]],
-    "S4"   : [[0, 1, 2, 3]],
-    "S4R"  : [[0, 1, 2, 3]],
-    "TRI3" : [[0, 1, 2]],
-    "CPS3" : [[0, 1, 2]],
-    "CPE3" : [[0, 1, 2]],
-    "CPS4" : [[0, 1, 2, 3]],
-    "CPS4R": [[0, 1, 2, 3]],
-    "CPE4" : [[0, 1, 2, 3]],
-    "CPE4R": [[0, 1, 2, 3]],
-
-    # shells: single face = element itself (quadratic)
-    # node order: corners first, then mid-edge nodes
-    "S6"   : [[0, 1, 2, 3, 4, 5]],
-    "S8"   : [[0, 1, 2, 3, 4, 5, 6, 7]],
-    "S8R"  : [[0, 1, 2, 3, 4, 5, 6, 7]],
-    "TRI6" : [[0, 1, 2, 3, 4, 5]],
-    "CPS6" : [[0, 1, 2, 3, 4, 5]],
-    "CPS8" : [[0, 1, 2, 3, 4, 5, 6, 7]],
-    "CPS8R": [[0, 1, 2, 3, 4, 5, 6, 7]],
-    "CPE6" : [[0, 1, 2, 3, 4, 5]],
-    "CPE8" : [[0, 1, 2, 3, 4, 5, 6, 7]],
-    "CPE8R": [[0, 1, 2, 3, 4, 5, 6, 7]],
-
-    # continuum — CalculiX S1-SN face numbering
-    "C3D4" : [
-        [0, 1, 2],              # S1
-        [0, 1, 3],              # S2
-        [1, 2, 3],              # S3
-        [0, 2, 3],              # S4
-    ],
-
-    "C3D6" : [
-        [0, 1, 2],              # S1 - bottom tri
-        [3, 5, 4],              # S2 - top tri  (reversed for outward normal)
-        [0, 3, 4, 1],           # S3 - quad
-        [1, 4, 5, 2],           # S4 - quad
-        [2, 5, 3, 0],           # S5 - quad
-    ],
-    "C3D8" : [
-        [0, 1, 2, 3],           # S1 - bottom
-        [4, 7, 6, 5],           # S2 - top
-        [0, 4, 5, 1],           # S3
-        [1, 5, 6, 2],           # S4
-        [2, 6, 7, 3],           # S5
-        [3, 7, 4, 0],           # S6
-    ],
-    "C3D10": [
-        [0, 1, 2, 4, 5, 6],    # S1
-        [0, 1, 3, 4, 8, 7],    # S2
-        [1, 2, 3, 5, 9, 8],    # S3
-        [0, 2, 3, 6, 9, 7],    # S4
-    ],
-    "C3D15": [
-        [0, 1, 2,  6, 7, 8],              # S1 - bottom tri
-        [3, 5, 4,  11, 10, 9],            # S2 - top tri (reversed)
-        [0, 3, 4, 1,  12,  9, 13,  6],   # S3 - quad
-        [1, 4, 5, 2,  13, 10, 14,  7],   # S4 - quad
-        [2, 5, 3, 0,  14, 11, 12,  8],   # S5 - quad
-    ],
-    "C3D20": [
-        [0, 1, 2, 3,   8,  9, 10, 11],   # S1 - bottom
-        [4, 7, 6, 5,  15, 14, 13, 12],   # S2 - top
-        [0, 4, 5, 1,  16, 12, 17,  8],   # S3
-        [1, 5, 6, 2,  17, 13, 18,  9],   # S4
-        [2, 6, 7, 3,  18, 14, 19, 10],   # S5
-        [3, 7, 4, 0,  19, 15, 16, 11],   # S6
-    ],
-}
-
-# ─── surface (2-D) cell type and node count exposed by each 3-D element ───────
-# Maps element type string → VTK CellType of its faces,
-# and VTK CellType int → number of nodes on that face type.
-elType_2D = {
-    "S8R" : CellType.QUADRATIC_QUAD,
-    23      : 8,             
-    "S4R" : CellType.QUAD,
-    9      : 4,           
-    "S4" : CellType.QUAD,
-    9      : 4,               
-    # linear tets → triangular faces
-    "C3D4"  : CellType.TRIANGLE,
-    5       : 3,                   # CellType.TRIANGLE  → 3 nodes
-    # quadratic tets → quadratic-tri faces
-    "C3D10" : CellType.QUADRATIC_TRIANGLE,
-    22      : 6,                   # CellType.QUADRATIC_TRIANGLE → 6 nodes
-    # linear wedges → quad faces (dominant face type)
-    "C3D6"  : CellType.QUAD,
-    9       : 4,                   # CellType.QUAD → 4 nodes
-    # linear hexes → quad faces
-    "C3D8"  : CellType.QUAD,
-    # 9 : 4 already above
-    # quadratic wedges → quadratic-quad faces
-    "C3D15" : CellType.QUADRATIC_QUAD,
-    23      : 8,                   # CellType.QUADRATIC_QUAD → 8 nodes
-    # quadratic hexes → quadratic-quad faces
-    "C3D20" : CellType.QUADRATIC_QUAD,
-    # 23 : 8 already above
-    "TRI3"  : CellType.TRIANGLE,
-    5       : 3,                   # CellType.TRIANGLE  → 3 nodes
-    # quadratic tets → quadratic-tri faces
-    "TRI6" : CellType.QUADRATIC_TRIANGLE,
-    22      : 6,                   # CellType.QUADRATIC_TRIANGLE → 6 nodes
-}
-
-# ─── linear ↔ quadratic element pairing ──────────────────────────────────────
-eltype_2to1 = {
-    "C3D10": "C3D4",
-    "C3D20": "C3D8",
-    "C3D15": "C3D6",
-    "B32"  : "B31",
-    "S6"   : "S3",
-    "S8"   : "S4",
-    "S8R"  : "S4R",
-    "TRI6" : "TRI3",
-    "CPS6" : "CPS3",
-    "CPS8" : "CPS4",
-    "CPS8R": "CPS4R",
-    "CPE6" : "CPE3",
-    "CPE8" : "CPE4",
-    "CPE8R": "CPE4R",
-}
-
-# ─── from 3d to 2d elem ──────────────────────────────────────
-eltype_3to2d = {
-    "C3D4" : "TRI3",
-    "C3D10": "TRI6",
-    "C3D20": "C3D8",
-    "C3D15": "C3D6",
-    "B32"  : "B31",
-    "S4"   : "S4",
-    "S4R"  : "S4R",
-    "S6"   : "S6",
-    "S6R"  : "S6R",
-    "S8"   : "S8",
-    "S8R"  : "S4R",
-    "TRI3" : "TRI3",
-    "TRI6" : "TRI6",
-    "CPS6" : "CPS3",
-    "CPS8" : "CPS4",
-    "CPS8R": "CPS4R",
-    "CPE6" : "CPE3",
-    "CPE8" : "CPE4",
-    "CPE8R": "CPE4R",
-}
-
-# ─── element dimensionality ───────────────────────────────────────────────────
-# Useful for filtering/routing logic: 1 = beam, 2 = shell/plane, 3 = solid
-elType_dim = {
-    "B31"  : 1,  "B32"  : 1,
-    "S3"   : 2,  "S3R"  : 2,
-    "S4"   : 2,  "S4R"  : 2,
-    "S6"   : 2,  "S8"   : 2,  "S8R"  : 2,
-    "TRI3" : 2,  "TRI6" : 2,
-    "CPS3" : 2,  "CPS4" : 2,  "CPS4R": 2,
-    "CPS6" : 2,  "CPS8" : 2,  "CPS8R": 2,
-    "CPE3" : 2,  "CPE4" : 2,  "CPE4R": 2,
-    "CPE6" : 2,  "CPE8" : 2,  "CPE8R": 2,
-    "C3D4" : 3,  "C3D6" : 3,  "C3D8" : 3,
-    "C3D10": 3,  "C3D15": 3,  "C3D20": 3,
-}
+from .fem_structures  import *
+from .fem_definitions import *
+from . import fem_operations
 
 # setup checkbox function & properties
 # ------------------------------------
@@ -266,173 +24,27 @@ class SetVisibilityCallback:
         # self.actor.GetProperty().SetOpacity(1 if state else 0)
         self.actor.SetVisibility(state)
 
-@dataclass
-class Node:
-
-    nID: int = 0
-    x: float = 0 
-    y: float = 0
-    z: float = 0
-    dexx: float = 0
-    deyy: float = 0
-    dezz: float = 0
-
-@dataclass
-class NodeSet:
-    name: str = ""
-    nodes: List[Node] = field(default_factory=list)
-    dnall: Dict = field(default_factory=dict)
-
-    def add_node(self, node: Node):
-        self.nodes.append(node)
-        self.dnall[node.nID] = node  
-    
-    def get_node(self, nid: int) -> Node:
-        """Cerca e restituisce un nodo in base al suo nID."""
-        if nid in self.dnall:
-            return self.dnall[nid]
-        raise ValueError(f"Nodo {nid} non trovato.")
-
-    @property
-    def numNd(self) -> int:
-        """Restituisce dinamicamente il numero di nodi correnti."""
-        return len(self.nodes)
-    
-    @property
-    def nodes_id(self) -> List[int]:
-        """Lista degli ID dei nodi appartenenti al NodeSet"""
-        return [node.nID for node in self.nodes]
-
-# --- MAGIC METHODS ---
-    
-    # to be implemented
-    # -----------------
-    # Converting an object into an iterator
-    # def __iter__(self):
-    #     return iter(self.nodes)
-
-    # def __getitem__(self, index):
-    #     """Permette l'indicizzazione e lo slicing (es. nodeset[0] o nodeset[1:3])."""
-    #     return self.nodes[index]
-
-    # def __len__(self) -> int:
-    #     """Permette di usare len(nodeset) standard di Python."""
-    #     return len(self.nodes)
-
-@dataclass
-class Element:
-
-    eID: int = 0
-    econn : List[int] = field(default_factory=list)
-
-    def get_node_coords_byID(self, nid: int, node_set: NodeSet) -> Tuple[float, float, float]:
-        """
-        Return node coords from passed nodeID
-        """
-        if nid not in self.econn:
-            raise ValueError(f"Errore: Il nodo {nid} non appartiene a questo elemento (eID: {self.eID}).")
-        
-        # 2. Se passa il controllo, andiamo a prendere i dati dal NodeSet
-        node = node_set.get_node(nid)
-        return (node.x, node.y, node.z)
-        
-
-    def calcola_centroide(self, node_set: NodeSet) -> Tuple[float, float, float]:
-        """
-        Calcola il centroide dell'elemento recuperando le coordinate 
-        dei nodi dal NodeSet fornito.
-        """
-        if not self.econn:
-            return (0.0, 0.0, 0.0)
-            
-        sum_x = sum_y = sum_z = 0.0
-        num_nodi = len(self.econn)
-        
-        for nid in self.econn:
-            nodo = node_set.get_node(nid)  # Qui avviene la "magia" della composizione
-            sum_x += nodo.x
-            sum_y += nodo.y
-            sum_z += nodo.z
-            
-        return (sum_x / num_nodi, sum_y / num_nodi, sum_z / num_nodi)
-
-@dataclass
-class ElementSet:
-    name:  str = ""
-    etype: str = ""
-    nconn: int = 0
-    elements: List[Element] = field(default_factory=list)
-    deall: Dict = field(default_factory=dict)
-
-    def add_element(self, element: Element):
-        self.elements.append(element)
-        self.deall[element.eID] = element  
-
-    def __add__(self, other: "ElementSet") -> "ElementSet":
-        """
-        Overload del '+' per unire due ElementSet (es. set3 = set1 + set2).
-        Rimuove automaticamente gli elementi duplicati basandosi sull'eID.
-        """
-        # 1. Crea il nome combinato
-        # new_name = f"{self.name}_{other.name}"
-        
-        # 2. Gestisci il tipo di elemento nel caso in cui i set siano diversi
-        # Se unisci Hex8 e Tet4, il nuovo set sarà di tipo "Mixed"
-        new_etype = self.etype if self.etype == other.etype else "Mixed"
-        new_nconn = self.nconn if self.nconn == other.nconn else 0
-        
-        # 3. Usa un dizionario per filtrare i duplicati. 
-        # Le chiavi sono gli eID, i valori sono gli oggetti Element.
-        merged_dict = {el.eID: el for el in self.elements}
-        
-        for el in other.elements:
-            if el.eID not in merged_dict:
-                merged_dict[el.eID] = el
-                
-        # 4. Restituisci un nuovo ElementSet con la lista dei valori del dizionario
-        return ElementSet(
-            # name=new_name,
-            etype=new_etype,
-            nconn=new_nconn,
-            elements=list(merged_dict.values())
-        )
-
-    @property
-    def numEl(self) -> int:
-        """Restituisce dinamicamente il numero di nodi correnti."""
-        return len(self.elements)
-    
-@dataclass
-class Face:
-
-    eID: int = 0
-    fID: int = 0
-    fconn: List[int] = field(default_factory=list)
-
-@dataclass
-class SurfaceSet:
-    name:  str = ""
-    faces: List[Face] = field(default_factory=list)
-    etype: str = ""
-
-    def add_face(self, face: Face):
-        self.faces.append(face)
-
+# FEMMesh is primarily the object containing FEM state:
 @dataclass(frozen=False, slots=True)
 class FEMMesh:
 
     # default working Dir
     # -------------------
-    work_dir: Path
+    spath: Path
     inpName : str
+
+    cgx: str = "usr/bin/cgx"
 
     # File contents
     # -------------
     ccx_lines: List[str] = field(default_factory=list)
     inp_lines: List[str] = field(default_factory=list)
-    
+    dat_lines: List[str] = field(default_factory=list)
+
     name_inp: str = ""
     file_inp: str = ""
+
+    lfem: float = 1.0
 
     # prepare Solid Mesh #
     # ================== #
@@ -446,10 +58,26 @@ class FEMMesh:
     element_sets: Dict[str, ElementSet] = field(default_factory=dict)
     surface_sets: Dict[str, SurfaceSet] = field(default_factory=dict)
 
-    # Other data
-    # ----------
+    # ----------------------
+    ndisp: NodeSet = field(default_factory=lambda: NodeSet())
+    # disp_set holds one of: None (not yet resolved), False (resolved, no
+    # matching set found), or an ElementSet/SurfaceSet (resolved, found).
     disp_set: object | None = None
-    pv_fem_skin: object | None = None
+    ret_set: bool = False
+
+    # create object for store pyvista FEM mesh
+    # ----------------------------------------
+    # NOTE: this attribute previously had no type annotation, which meant
+    # the dataclass machinery did not turn it into a slot given
+    # slots=True on this class - any later `self.pv_fem_disp = ...`
+    # would have raised AttributeError. Annotating it fixes that.
+    pv_fem_disp: object | None = None
+
+    report: object | None = None
+    # pyvista object
+    # --------------
+    pv_fem_skin   : object | None = None
+    pv_fem_skin_or: object | None = None
     pv_fem_skin_FO: object | None = None
 
     # Metrics
@@ -458,58 +86,46 @@ class FEMMesh:
     num_elements: int = 0
     bounding_box: object | None = None
 
-    # # read ccx file to list
-    # # ---------------------
-    # self._read_ccx()
-
-    # # search for inp include
-    # # ----------------------
-    # self._sear_inp()
-
-    # # read inp file to list
-    # # ---------------------
-    # self._read_inp()
-
-    # # read Nall node set
-    # # ------------------
-    # self._readNall (self.file_inp)
-    
-    # # read node Nset
-    # # --------------
-    # self._readNset (self.file_inp)
-
-    # # read Eall elem set
-    # # ------------------
-    # self._readEall (self.file_inp)
-
-    # # read elset elem set
-    # # -------------------
-    # self._readElset(self.file_inp)
-
-    # # read elset elem set
-    # # -------------------
-    # self._readElset(self.file_ccx)
-
-    # # read surface elem set
-    # # ---------------------
-    # self._readSuset(self.file_inp)
-
-    # # update ccx main file w dload 
-    # # ----------------------------
-    # self.add_dlo()
+    # cache for the (nID -> [x, y, z]) array built from self.nall.nodes,
+    # so repeated skin/surface extraction calls don't rebuild it from
+    # scratch each time. Invalidated automatically whenever nall is
+    # rebuilt via build().
+    _points_cache: object | None = None
 
     def file(self, name: str) -> Path:
-        return self.work_dir / name
+        return self.spath / name
+
+    def get_points_array(self):
+        """Return the (num_nodes, 3) coordinate array for self.nall.nodes.
+
+        Cached: building this from Node objects is O(num_nodes) and was
+        previously repeated on every call to exSurface()/extract_skin(),
+        even within the same build(). Cache is cleared by build().
+        """
+        if self._points_cache is None:
+            self._points_cache = np.array(
+                [[nd.x, nd.y, nd.z] for nd in self.nall.nodes]
+            )
+        return self._points_cache
 
     @property
     def file_ccx(self) -> Path:
         return self.file(self.inpName + ".inp")
+
+    @property
+    def file_dat(self) -> Path:
+        return self.file(self.inpName + ".dat")
     
     @property
     def file_ccx_dlo(self) -> Path:
         return self.file(self.inpName + "-dlo.inp")
     
+    @property
+    def skin(self):
+        return self.pv_fem_skin
+
     def build(self):
+        self._points_cache = None  # invalidate cached coordinate array
         self._read_ccx()
         self._sear_inp()
         self._read_inp()
@@ -522,6 +138,11 @@ class FEMMesh:
 
         self.num_nodes = self.nall.numNd
         self.num_elements = self.eall.numEl
+
+        self._read_dat()
+        self._readCCX_displ()
+        self._retrieve_set()
+        self.get_skin()
 
         return self
 
@@ -536,6 +157,10 @@ class FEMMesh:
         with open(self.file_inp, "r", encoding='utf-8', errors='ignore') as f:
             self.inp_lines = f.readlines()
 
+    def _read_dat(self):
+        with open(self.file_dat, "r", encoding='utf-8', errors='ignore') as f:
+            self.dat_lines = f.readlines()
+
     def _sear_inp(self):
         
         lines = self.ccx_lines
@@ -545,7 +170,7 @@ class FEMMesh:
             if "*include" in line.lower() and "input" in line.lower():
                 idxE  = line.lower().find("input")
                 self.name_inp = line[idxE:].split("=")[1].strip().split(",")[0]
-                self.file_inp = os.path.join(self.work_dir, self.name_inp)
+                self.file_inp = os.path.join(self.spath, self.name_inp)
                 found = True
                 break
         
@@ -553,7 +178,25 @@ class FEMMesh:
         # ----------------------------------------
         if not found:
             self.file_inp = self.file_ccx
-    
+
+    def _lines_for(self, file) -> List[str]:
+        """
+        Resolve which already-read line buffer corresponds to `file`.
+
+        Replaces the previous repeated
+            if file == self.file_inp: lines = self.inp_lines
+            if file == self.file_ccx: lines = self.ccx_lines
+        pattern (duplicated across 5 methods), which had no else/elif: if
+        `file` matched neither, `lines` was left undefined and the first
+        use below it raised a confusing NameError far from the real
+        mistake. This raises a clear error immediately instead.
+        """
+        if file == self.file_inp:
+            return self.inp_lines
+        if file == self.file_ccx:
+            return self.ccx_lines
+        raise ValueError(f"Unknown source file for parsing: {file!r}")
+
     # ------------------------
     # READ NALL from .inp FILE
     # ------------------------
@@ -564,8 +207,7 @@ class FEMMesh:
         read nall coords and ID
         """
 
-        if file == self.file_inp: lines = self.inp_lines
-        if file == self.file_ccx: lines = self.ccx_lines
+        lines = self._lines_for(file)
 
         istart = None
         for i, line in enumerate(lines):
@@ -603,8 +245,7 @@ class FEMMesh:
         read nall coords and ID
         """
 
-        if file == self.file_inp: lines = self.inp_lines
-        if file == self.file_ccx: lines = self.ccx_lines
+        lines = self._lines_for(file)
 
         istart = None
         for i, line in enumerate(lines):
@@ -622,7 +263,7 @@ class FEMMesh:
                         nset.dnall = {node.nID: node for node in nset.nodes}
                         self.node_sets[nameN] = nset
                         break
-                    
+
                     ndList = line.split(",")
                     ndList = [int(x) for x in ndList if x.strip()]
                     for nID in ndList:
@@ -630,21 +271,22 @@ class FEMMesh:
                         new_nd.nID  = int(nID)
                         ref_nd = self.nall.dnall.get(nID)
                         nset.add_node(ref_nd)
-
-        # check for EOF and add nset
-        # --------------------------
-        try:
-            if nset not in self.node_sets:
-                self.node_sets[nameN] = nset
-        except: pass
+                else:
+                    # loop ran to completion without hitting a blank line
+                    # or a new "*" keyword - i.e. this *NSET block runs to
+                    # EOF. Store it here instead of relying on a bare
+                    # except after the outer loop (previous behavior
+                    # silently swallowed any error, not just "no set was
+                    # ever found").
+                    nset.dnall = {node.nID: node for node in nset.nodes}
+                    self.node_sets[nameN] = nset
 
     def _readEall(self, file: str):
 
         """Reads a Mesh.inp file, finds the start and end line indices of the *nall',
            read nall coords and ID"""
 
-        if file == self.file_inp: lines = self.inp_lines
-        if file == self.file_ccx: lines = self.ccx_lines
+        lines = self._lines_for(file)
 
         istart = None
         first = True
@@ -664,9 +306,8 @@ class FEMMesh:
                 elType = line[idx:].split("=")[1].strip()
                 # retrieve elem node number for known types
                 # ----------------------------------------- 
-                nconn = None
                 nconn = elType_nconn.get(elType)
-                if nconn == None: raise ValueError("elem type=", elType, "not supported yet")
+                if nconn is None: raise ValueError("elem type=", elType, "not supported yet")
 
                 # fill both my MyEall struct and the found element sets
                 # -----------------------------------------------------
@@ -698,11 +339,17 @@ class FEMMesh:
     
                     self.eall.add_element(new_el)
                     EallSet.add_element(new_el)
-    
+
                 if iend is None:
-                    iend = len(lines)  # if no next '*' found, take till end
-                    # break
-    
+                    # BUG FIX: previously, if this *ELEMENT block ran to
+                    # EOF without a trailing blank line or new "*" keyword,
+                    # the loop above never reached its `break`, so
+                    # `self.element_sets[nameE] = EallSet` never executed -
+                    # elements were added to self.eall but the set itself
+                    # silently never got registered in self.element_sets.
+                    iend = len(lines)  # no next '*' found, block runs to EOF
+                    self.element_sets[nameE] = EallSet
+
         if istart is None:
             raise ValueError("Start line '*element' with 'elset' not found")
         
@@ -710,8 +357,7 @@ class FEMMesh:
 
     def _readElset(self, file: str):
 
-        if file == self.file_inp: lines = self.inp_lines
-        if file == self.file_ccx: lines = self.ccx_lines
+        lines = self._lines_for(file)
 
         istart = None
         for i, line in enumerate(lines):
@@ -736,7 +382,7 @@ class FEMMesh:
                         if not line.strip() or line.startswith("*"):
                             self.element_sets[elSetN] = elSet
                             break
-                        
+
                         elList = line.split(",")
                         elList = [int(x) for x in elList if x.strip()]
                         for elemID in elList:
@@ -748,6 +394,9 @@ class FEMMesh:
                             ref_el = self.eall.deall.get(elemID)
                             new_el.econn = ref_el.econn.copy()
                             elSet.add_element(new_el)
+                    else:
+                        # ran to EOF without a blank line / new "*" keyword
+                        self.element_sets[elSetN] = elSet
 
                 if file == self.file_ccx:
                     for line in lines[istart + 1:]:
@@ -756,23 +405,32 @@ class FEMMesh:
                             elSet.deall = {el.eID: el for el in elSet.elements}
                             self.element_sets[elSetN] = elSet
                             break
-                    
+
                         elsetList = line.split(",")
                         elsetList = [s.strip() for s in line.split(",") if s.strip()]
                         for els_name in elsetList:
                             elSet += self.element_sets[els_name]
+                    else:
+                        # ran to EOF without a blank line / new "*" keyword
+                        elSet.name = elSetN
+                        elSet.deall = {el.eID: el for el in elSet.elements}
+                        self.element_sets[elSetN] = elSet
 
-        # check for EOF and add elset
-        # --------------------------
-        try:
-            if elSet not in self.element_sets:
-                self.element_sets[elSetN] = elSet
-        except: pass
+        # NOTE: the previous trailing
+        #     try:
+        #         if elSet not in self.element_sets: ...
+        #     except: pass
+        # was both a bare except (hides real bugs) and a no-op in
+        # practice: `elSet not in self.element_sets` checks dict *keys*,
+        # and elSet is an ElementSet object, so it could never equal a
+        # string key - the condition was always True whenever this line
+        # was reached, unconditionally overwriting/re-adding whatever the
+        # last processed elset was. The for/else blocks above now handle
+        # the actual EOF case explicitly, so this is no longer needed.
     
     def _readSuset(self, file: str):
 
-        if file == self.file_inp: lines = self.inp_lines
-        if file == self.file_ccx: lines = self.ccx_lines
+        lines = self._lines_for(file)
 
         istart = None
         for i, line in enumerate(lines):
@@ -818,22 +476,21 @@ class FEMMesh:
                         new_face.fconn = econn[face_idx]
                         
                         suSet.add_face(new_face)
-
-        # check for EOF and add suset
-        # --------------------------
-        try:
-            if suSet not in self.surface_sets:
-                self.surface_sets[nameS] = suSet
-        except: pass
+                else:
+                    # ran to EOF without a blank line / new "*" keyword
+                    self.surface_sets[nameS] = suSet
 
     # -------------------------
     # EXTRA UTILITIES
     # -------------------------
     def get_all_centroids(self) -> Dict[int, Tuple[float, float, float]]:
+        # BUG FIX: this used to reference `self.node_set`, which does not
+        # exist on FEMMesh (only `node_sets` and `nall` do) - this method
+        # would have raised AttributeError the first time it was called.
         centroids = {}
         for es in self.element_sets.values():
             for el in es.elements:
-                centroids[el.eID] = el.calcola_centroide(self.node_set)
+                centroids[el.eID] = el.centroid(self.nall)
 
         return centroids
 
@@ -1031,9 +688,9 @@ class FEMMesh:
             mNblocks.append(mNdset)
             mNblocks.set_block_name(n, ndset.name)
 
-        # retrieve all node coordinate from Nall
-        # --------------------------------------
-        points  = np.array([[nd.x, nd.y, nd.z] for nd in nall.nodes])
+        # retrieve all node coordinate from Nall (cached)
+        # -----------------------------------------------
+        points  = self.get_points_array()
 
         # Retrieve 3D element sets
         # ========================
@@ -1165,9 +822,9 @@ class FEMMesh:
 
             # define cell type for pyvista
             # ----------------------------
-            elType = elType_2D.get(self.eall.etype)
-            nconn  = elType_2D.get(elType)
-            if nconn == None: raise ValueError("2D elem type=", elType, "not supported yet")
+            elType = elType_facetype.get(self.eall.etype)
+            nconn  = facetype_nconn.get(elType)
+            if nconn is None: raise ValueError("2D elem type=", elType, "not supported yet")
 
             # compute number of elem in blade
             # -------------------------------
@@ -1195,9 +852,9 @@ class FEMMesh:
             # define cell type for pyvista
             # ----------------------------
             fo_eltype = eltype_2to1.get(self.eall.etype)
-            fo_elType = elType_2D.get(fo_eltype)
-            fo_nconn  = elType_2D.get(fo_elType)
-            if fo_nconn == None: raise ValueError("2D elem type=", fo_elType, "not supported yet")
+            fo_elType = elType_facetype.get(fo_eltype)
+            fo_nconn  = facetype_nconn.get(fo_elType)
+            if fo_nconn is None: raise ValueError("2D elem type=", fo_elType, "not supported yet")
 
             fo_fa_conn = fa_conn[:, :fo_nconn]
 
@@ -1368,3 +1025,72 @@ class FEMMesh:
         # elif report.is_valid:
         #     msg ="Mesh check Passed"
         #     self.sim_succes.emit(msg,report)
+
+    def _readCCX_displ(self):
+
+        lines = self.dat_lines  
+
+        istart = None
+        found = False
+        for i, line in enumerate(lines):
+            if "displacements" in line.lower():
+                idxN  = line.lower().find("set")
+                nameSet = line[idxN:].strip().split(" ")[1].lower()
+
+                for k, v in self.node_sets.items():
+                    if k.lower() == nameSet.lower():
+                        self.ndisp = v
+                        istart = i
+                        found = True
+                        break
+
+        if not found:
+            outMes = '> Cannot find Nset = ' + nameSet + ' of ' + self.file_dat + ' inside the mesh nset\n Bye!'
+            raise Exception(outMes)
+
+        for line in lines[istart + 1:]:
+            if not line.strip() or line.startswith("*"):
+                continue
+            
+            nID, dx, dy, dz = line.split()
+            nID = int(nID)
+            ref_nd = self.ndisp.dnall.get(nID)
+
+            dx  = float(dx)
+            dy  = float(dy)
+            dz  = float(dz)
+            ref_nd.dexx = dx
+            ref_nd.deyy = dy
+            ref_nd.dezz = dz
+
+    def _retrieve_set(self):
+        
+        if self.ret_set == False:
+            
+            found = False
+            dat_node_ids = set(self.ndisp.nodes_id)
+            for elset in self.element_sets.values():
+                elset_node_ids = list(set(nid for el in elset.elements for nid in el.econn))
+                if dat_node_ids == set(elset_node_ids):
+                    self.disp_set = elset
+                    found = True
+
+            for suset in self.surface_sets.values():
+                suset_node_ids = list(set(nid for face in suset.faces for nid in face.fconn))
+                if dat_node_ids == set(suset_node_ids):
+                    self.disp_set = suset
+                    found = True
+
+            if not found:
+                self.disp_set = False
+            
+            self.ret_set = True
+
+    # Operations exposed as API
+    def get_skin(self):
+        return fem_operations.get_skin(self)
+
+    # Operations exposed as API
+    def show_skin(self):
+        return fem_operations.show_skin(self)
+    

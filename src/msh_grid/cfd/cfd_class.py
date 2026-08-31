@@ -6,16 +6,19 @@ from dataclasses import dataclass, field
 from numpy.typing import NDArray
 from pathlib import Path
 
-import pyvista as pv
-from pyvista import UnstructuredGrid, StructuredGrid,  CellType
-            
+from . import cfd_operations
+
 @dataclass(frozen=False, slots=True)
 class CFDMesh:
-    
+        
     # default working Dir
     # -------------------
-    work_dir: Path
+    fpath: Path = Path()
     
+    skip_dataout: bool = False
+    skip_batchms: bool = False
+    skip_udat   : bool = False
+
     rrow  : int = 1
     nrow  : int | None = None
     iinlet: int | None = None
@@ -25,7 +28,10 @@ class CFDMesh:
     ktip  : int | None = None
 
     scal: float | None = None
-    lref: float | None = None
+    lref: float = 1.0
+    pref: float = 1.0
+    tref: float = 1.0
+    rgas: float = 1.0
 
     ga    : float | None = None
     iturb : int   | None = None
@@ -105,12 +111,17 @@ class CFDMesh:
 
     perim_pts: NDArray[np.float64] | None = None
 
+    # pyvista obj
+    # -----------
+    pv_cfd_skin   : object | None = None
+    pv_cfd_skin_pr: object | None = None
+
     def file(self, name: str) -> Path:
-        return self.work_dir / name
+        return self.fpath / name
 
     @property
     def file_m3d(self) -> Path:
-        return self.file("m3d.01")
+        return self.file(f"m3d.{self.rrow:02d}")
 
     @property
     def file_batc(self) -> Path:
@@ -127,6 +138,18 @@ class CFDMesh:
     @property
     def file_udat(self) -> Path:
         return self.file("u.dat")
+
+    @property
+    def file_dataout(self) -> Path:
+        return self.file("dataout")
+    
+    @property
+    def lscal(self) -> float:
+        return self.scal*self.lref
+    
+    @property
+    def skin(self):
+        return self.pv_cfd_skin
     
     # define wrapper functions
     # ------------------------
@@ -134,8 +157,12 @@ class CFDMesh:
 
         self.readBatchms()
         self.rmesh()
-        self.cfd_skin()
+        self.readataout()
+
+        self.get_skin()
+        self.cfd_skin_edges()
         self.readu()
+        self.extract_cfd_blpre()
         
     # -------------------------
     # FILE READING
@@ -145,7 +172,9 @@ class CFDMesh:
 
         if not self.file_batc.exists():
             raise FileNotFoundError
-
+        
+        if self.skip_batchms: return
+        
         with open(self.file_batc, 'r') as bFile:
             dataB = bFile.readlines()
         bFile.close()
@@ -253,6 +282,26 @@ class CFDMesh:
         self.y = y_flat.reshape((self.nxp, self.nyp, self.nzp), order = 'F')
         self.z = z_flat.reshape((self.nxp, self.nyp, self.nzp), order = 'F')
 
+    def readataout(self):
+    # ===================== #
+        """Reads dataout file and save ref values."""
+        if not self.file_dataout.exists() and not self.skip_dataout:
+            raise FileNotFoundError(f'Cannot find binary mesh file at: "{self.file_dataout}"')
+
+        if self.skip_dataout: return
+
+        with open(self.file_dataout, 'r') as dFile:
+            dataD = dFile.readlines()
+        dFile.close()
+
+        line = dataD[23]
+        self.pref, self.tref, self.rgas, self.lref = line.split()
+
+        self.pref = float(self.pref); self.tref = float(self.tref)
+        self.rgas = float(self.rgas); self.lref = float(self.lref)
+        
+
+
     def wmeshxyz(self):
         """Exports original and rotated grid slices to binary Plot3D/XYZ file."""
         
@@ -282,173 +331,6 @@ class CFDMesh:
             y_flat_rot.tofile(f)
             z_flat_rot.tofile(f)
 
-    def cfd_skin(self):
-        """Extracts structured blade surfaces (H-type or O-type) into skin coordinates."""
-
-        # extract CFD blade skin
-        # ----------------------
-        if (self.igrid==1):  # --> H-type 
-            i1 = 0
-            i  = 0
-            j1 = self.nyp -1
-            j  = 0
-
-        if (self.igrid==2):  # --> O-type
-            i1 = 1 + self.n2 -1
-            i  = 1 + self.n1 -1 
-            j1 = self.nyp -1
-            j  = self.nyp -1
-
-        if (self.igrid==1): self.lmax = self.nss + self.nps + 1  
-        if (self.igrid==2): self.lmax = self.nxp  
-
-        self.nzp = int(self.nzp)
-
-        self.xbl = np.zeros((self.lmax, self.nzp))
-        self.ybl = np.zeros((self.lmax, self.nzp))
-        self.zbl = np.zeros((self.lmax, self.nzp))
-
-        k = int(1 + (self.nzp-1)//2)
-        k -= 1
-
-        if self.igrid==1:
-            sqrad =  self.y[i, j, k]**2 + self.z[i, j, k]**2
-            cosr  = (self.y[i1, j1, k]*self.y[i, j, k] + self.z[i1, j1, k]*self.z[i, j, k])/sqrad
-            sinr  = (self.z[i1, j1, k]*self.y[i, j, k] - self.y[i1, j1, k]*self.z[i, j, k])/sqrad
-
-        if (self.igrid==1):
-            ilowb = 1
-            for k in range(0, self.nzp):
-
-                # blade upper side (nss points)
-                # -----------------------------
-                for l in range(1, self.nss+1):
-                    i = self.n1 + self.nss + 2 - l -1
-                    j = 0
-
-                    if ilowb == 1:
-                        self.xbl[l-1, k] = self.x[i, j, k]
-                        self.ybl[l-1, k] = self.y[i, j, k]
-                        self.zbl[l-1, k] = self.z[i, j, k]
-                    else:
-                        self.xbl[l-1, k] = self.x[i, j, k]
-                        ytemp     = self.y[i, j, k]
-                        ztemp     = self.z[i, j, k]
-                        self.ybl[l-1, k] = ytemp*cosr - ztemp*sinr
-                        self.zbl[l-1, k] = ytemp*sinr + ztemp*cosr
-
-                # blade lower side (nps points)
-                # -----------------------------
-                for l in range(self.nss+1, self.lmax):
-                    i = self.n2 + l - self.nss -1
-                    j = self.nyp-1
-
-                    if ilowb == 1:
-                        self.xbl[l-1, k] = self.x[i, j, k]
-                        ytemp   = self.y[i, j, k]
-                        ztemp   = self.z[i, j, k]
-                        self.ybl[l-1, k] = ytemp*cosr + ztemp*sinr
-                        self.zbl[l-1, k] = -ytemp*sinr + ztemp*cosr
-                    else:
-                        self.xbl[l-1, k] = self.x[i, j, k]
-                        self.ybl[l-1, k] = self.y[i, j, k]
-                        self.zbl[l-1, k] = self.z[i, j, k]
-
-                self.xbl[self.lmax-1, k] = self.xbl[0, k]
-                self.ybl[self.lmax-1, k] = self.ybl[0, k]
-                self.zbl[self.lmax-1, k] = self.zbl[0, k]
-
-        if (self.igrid==2):
-
-            for k in range(0, self.nzp):
-                for l in range(1, self.lmax+1):
-                    i = l - 1
-                    j = 1 -1
-
-                    self.xbl[l-1,k] = self.x[i,j,k] 
-                    self.ybl[l-1,k] = self.y[i,j,k]
-                    self.zbl[l-1,k] = self.z[i,j,k]
-
-        kh = self.khub
-        kt = self.nzp - self.ktip
-
-        self.xsk = self.xbl[:, kh:kt]
-        self.ysk = self.ybl[:, kh:kt]
-        self.zsk = self.zbl[:, kh:kt]
-
-        self.zdim = kt-kh
-
-    def cfd_skin_edges(self):
-        """Extracts boundary perimeter curves along hub, tip, and suction/pressure edges."""
-
-        # ---------------------------------
-        # blade skin perimeter extraction
-        # ---------------------------------
-
-        kh = self.khub
-        kt = self.nzp - self.ktip
-
-        xsk = self.xbl[:, kh:kt]
-        ysk = self.ybl[:, kh:kt]
-        zsk = self.zbl[:, kh:kt]
-
-        # ---------------------------------
-        # perimeter curves
-        # ---------------------------------
-        perim_root = np.column_stack((
-            xsk[:, 0],
-            ysk[:, 0],
-            zsk[:, 0]
-        ))
-
-        perim_tip = np.column_stack((
-            xsk[:, -1],
-            ysk[:, -1],
-            zsk[:, -1]
-        ))
-
-        if  self.igrid == 1:
-            rng = self.nss
-        elif self.igrid == 2:
-            rng = self.nxp//2
-
-        perim_side1 = np.column_stack((
-            xsk[rng, :],
-            ysk[rng, :],
-            zsk[rng, :]
-        ))
-
-        perim_side2 = np.column_stack((
-            xsk[-1, :],
-            ysk[-1, :],
-            zsk[-1, :]
-        ))
-
-        # ---------------------------------
-        # stack all perimeter points
-        # ---------------------------------
-
-        perim_pts = np.vstack([
-            perim_root,
-            perim_tip,
-            perim_side1,
-            perim_side2
-        ])
-
-        # optional: remove duplicate points
-        # ---------------------------------
-        self.perim_pts = np.unique(perim_pts, axis=0)
-
-        # ---------------------------------
-        # create PyVista point cloud
-        # ---------------------------------
-
-        # perim_mesh = pv.PolyData(perim_pts)
-        # perim_mesh.points *= cfd.lscal
-
-        # store
-        # cpl.pv_cfd_skin_pr = perim_mesh
-
     def readu(self):
         """Reads steady solution state variables from u.dat."""
 
@@ -457,33 +339,42 @@ class CFDMesh:
         if self.iturb>7: neq=7
         if self.iklam==1: neq=neq+1
         if self.igart==1: neq=neq+2
-
-        if not self.file_udat.exists():
-            raise FileNotFoundError(f'Cannot find solution file at: "{self.file_udat}"')
-
+    
+        if not os.path.isfile(self.file_udat):
+            outMes = ' E: cannot find steady solution file ' + self.file_udat + ' \n Bye!\n'
+            raise Exception(outMes)
+    
+        # A Fortran unformatted record ALWAYS has a 4-byte integer at the start and end.
         record_dtype = np.dtype([
             ('start_marker', np.int32),           # Hidden Fortran size marker
             ('u_data',       np.float32, (neq,)), # The 'neq' variables you actually want
             ('extra_data',   np.float32, (2,)),   # The neq+1 and neq+2 variables you want to ignore
             ('end_marker',   np.int32)            # Hidden Fortran size marker
         ])
-
+    
         with open(self.file_udat, 'rb') as f:
-
+            
             for n in range(self.nrow):
-
-                dim_i = self.nxp + 1
-                dim_j = self.nyp + 1
-                dim_k = self.nzp + 1
-
+            
+                m3dF = "m3d.{:02d}".format(n + 1)
+                file_m3d  = os.path.join(self.fpath, m3dF)
+    
+                m = FortranFile(file_m3d, 'r')
+                igrid, nxp, nyp, nzp, nss, nps, n1, n2, n3, n4 = m.read_ints(np.int32)
+                m.close()
+    
+                dim_i = nxp + 1
+                dim_j = nyp + 1
+                dim_k = nzp + 1
+    
                 total_records = dim_i * dim_j * dim_k
                 raw_data = np.fromfile(f, dtype=record_dtype, count=total_records)
-
+    
                 if n == self.rrow - 1:
-                    self.udata = raw_data['extra_data'].reshape((dim_i, dim_j, dim_k, 2))
-                    self.p     = self.udata[..., 0]
+                    ul = raw_data['extra_data'].reshape((dim_i, dim_j, dim_k, 2))
+                    self.p = ul[..., 0]
                     break
-                
+                    
     def extract_cfd_blpre(self):
         """Averages mesh cell interface pressures across blade surfaces."""
 
@@ -536,103 +427,19 @@ class CFDMesh:
         # ------------------------------
         kh = self.khub
         kt = self.nzp - self.ktip
-        self.pl = self.pl[:, kh:kt-1]
+        self.pl = self.pl[:, kh:kt-1]    
+
+    # Operations exposed as API
+    # -------------------------
+    def get_skin(self):
+        return cfd_operations.get_skin(self)
+
+    def cfd_skin_edges(self):
+        return cfd_operations.cfd_skin_edges(self)
+
+    def show_m3d(self):
+        return cfd_operations.show_m3d(self)
 
     def show_skin(self, nblocks=1, step=1, col="green"):
-
-        if nblocks < 1 and nblocks != -1:
-            raise ValueError("nblocks must be >= 1")
-
-        if step < 1:
-            raise ValueError("step must be >= 1")
-        
-        if nblocks == -1:
-            nblocks = self.nblade
-
-        CFD = StructuredGrid()
-        xsk = self.xsk.flatten(order='F')
-        ysk = self.ysk.flatten(order='F')
-        zsk = self.zsk.flatten(order='F')
+        return cfd_operations.show_skin(self,  nblocks, step, col)
     
-        CFD.points = np.c_[xsk, ysk, zsk]
-        CFD.dimensions = (self.lmax, 1, self.zdim)
-
-        # MultiBlock container
-        # --------------------
-        blocks = pv.MultiBlock()
-        apitch = 360.0 / self.nblade
-
-        CFD_vis = CFD[::step, ::step, ::step]
-
-        for i in range(nblocks):
-            block = CFD_vis.copy()
-            block.rotate_x(i * apitch, inplace=True)
-            blocks.append(block)
-    
-        pl = pv.Plotter()
-
-        pl.add_mesh(
-            blocks,
-            ambient=0.7,
-            opacity=0.5,
-            line_width=2,
-            color=col,
-            show_edges=True,
-            # lighting=False,
-        )
-
-        pl.show_axes()
-        pl.show()
-        pl.close()
-
-    def show_m3d(self, nblocks=1, step=1, col="green"):
-
-        if nblocks < 1 and nblocks != -1:
-            raise ValueError("nblocks must be >= 1")
-
-        if step < 1:
-            raise ValueError("step must be >= 1")
-        
-        if nblocks == -1:
-            nblocks = self.nblade
-
-        CFD = StructuredGrid()
-        
-        x = self.x.flatten(order='F')
-        y = self.y.flatten(order='F')
-        z = self.z.flatten(order='F')
-
-        CFD.points = np.c_[x, y, z]
-        CFD.dimensions = (self.nxp, self.nyp, self.nzp)
-
-        # MultiBlock container
-        # --------------------
-        blocks = pv.MultiBlock()
-        apitch = 360.0 / self.nblade
-        
-        CFD_vis = CFD[::step, ::step, ::step]
-
-        for i in range(nblocks):
-            block = CFD_vis.copy()
-            block.rotate_x(i * apitch, inplace=True)
-            blocks[f"block_{i}"] = block
-
-            # blocks.append(block)
-            # surface = block.extract_surface()
-            # blocks.append(surface)
-    
-        pl = pv.Plotter()
-
-        pl.add_mesh(
-            blocks,
-            ambient=0.7,
-            opacity=0.5,
-            line_width=2,
-            color=col,
-            show_edges=True,
-            # lighting=False,
-        )
-
-        pl.show_axes()
-        pl.show()
-        pl.close()

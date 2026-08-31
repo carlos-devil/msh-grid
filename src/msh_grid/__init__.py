@@ -1,3 +1,3 @@
-from .msh_class import Mesh
+from msh.msh_class import SimModel
 
-__all__ = ["Mesh"]
+__all__ = ["SimModel"]

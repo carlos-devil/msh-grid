@@ -1,13 +1,31 @@
-from msh_class import Mesh
+from msh.msh_class import SimModel
 
-mesh = Mesh()
-mesh.spath = "/home/fscarlo/run/solid/orig"
-mesh.fpath = "/home/fscarlo/run/fluid/orig"
+# model = Mesh()
 
-mesh.load_fem("blisk-single")
-mesh.fem.show_ccx()
+# model.fem.read("structure.inp")
+# model.fem.read_solution("structure.frd")
 
-mesh.load_cfd()
-mesh.cfd.show_m3d(-1, 2, col="red")
-mesh.cfd.show_skin(-1)
-# mesh.align()
+# model.cfd.read("fluid.msh")
+# model.cfd.read_solution("fluid.case")
+
+model = SimModel()
+# model.spath = "/home/fscarlo/Devil/2mapPy-260708/testCatana/solid/orig"
+# model.fpath = "/home/fscarlo/Devil/2mapPy-260708/testCatana/fluid/orig"
+
+model.spath = "/home/fscarlo/run/solid/orig"
+model.fpath = "/home/fscarlo/run/fluid/orig"
+
+model.cgx =  "/home/fscarlo/bin/cgx_2.20"
+
+model.skip_dataout = False
+model.skip_batchms = False
+model.skip_udat    = False
+
+# model.lref = 0.069486
+# model.pref = 101325
+# model.rrow = 2
+
+model.load_fem("blisk-single")
+model.load_cfd()
+
+model.align(inverse=False)
