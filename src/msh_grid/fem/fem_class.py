@@ -44,6 +44,9 @@ class FEMMesh:
     name_inp: str = ""
     file_inp: str = ""
 
+    static: bool = False
+    modale: bool = False
+    
     lfem: float = 1.0
 
     # prepare Solid Mesh #
@@ -53,6 +56,7 @@ class FEMMesh:
     nall : NodeSet    = field(default_factory=lambda: NodeSet(name="Nall"     ))
     eall : ElementSet = field(default_factory=lambda: ElementSet(name="MyEall"))
     bskin: SurfaceSet = field(default_factory=lambda: SurfaceSet(name="Bskin" ))
+    steps: Dict[int, LoadStep] = field(default_factory=dict)    
 
     node_sets   : Dict[str, NodeSet   ] = field(default_factory=dict)
     element_sets: Dict[str, ElementSet] = field(default_factory=dict)
@@ -60,10 +64,13 @@ class FEMMesh:
 
     # ----------------------
     ndisp: NodeSet = field(default_factory=lambda: NodeSet())
+    ndisp_eig: Dict[int, ModeSet] = field(default_factory=dict)
+
     # disp_set holds one of: None (not yet resolved), False (resolved, no
     # matching set found), or an ElementSet/SurfaceSet (resolved, found).
     disp_set: object | None = None
     ret_set: bool = False
+    reqEig: List[str] = field(default_factory=list)
 
     # create object for store pyvista FEM mesh
     # ----------------------------------------
@@ -74,11 +81,13 @@ class FEMMesh:
     pv_fem_disp: object | None = None
 
     report: object | None = None
+    
     # pyvista object
     # --------------
-    pv_fem_skin   : object | None = None
-    pv_fem_skin_or: object | None = None
-    pv_fem_skin_FO: object | None = None
+    pv_fem_skin    : object | None = None
+    pv_fem_skin_or : object | None = None
+    pv_fem_skin_FO : object | None = None
+    pv_fem_skin_rot: object | None = None
 
     # Metrics
     # -------
@@ -140,9 +149,11 @@ class FEMMesh:
         self.num_elements = self.eall.numEl
 
         self._read_dat()
-        self._readCCX_displ()
+        self._read_sol()
+        
         self._retrieve_set()
         self.get_skin()
+        self.load_data()
 
         return self
 
@@ -179,6 +190,82 @@ class FEMMesh:
         if not found:
             self.file_inp = self.file_ccx
 
+        istart = 0
+        step_id = 0
+
+        while istart < len(lines):
+        
+            # Cerca *STEP
+            for i, line in enumerate(lines[istart:], start=istart):
+            
+                if "*step" in line.lower():
+                
+                    step_start = i
+                    step_id += 1
+
+                    # Reset delle informazioni per il nuovo STEP
+                    static = False
+                    frequency = False
+                    node_file = False
+                    el_file = False
+                    node_print = False
+
+                    # Cerca *END STEP
+                    for n, step_line in enumerate(
+                        lines[step_start + 1:],
+                        start=step_start + 1
+                    ):
+
+                        line_lower = step_line.lower()
+
+                        if "*end step" in line_lower:
+                        
+                            step_end = n
+
+                            # Salva le informazioni dello STEP
+                            self.steps[step_id] = LoadStep(
+                                start=step_start,
+                                end=step_end,
+                                static=static,
+                                frequency=frequency,
+                                node_file=node_file,
+                                el_file=el_file,
+                                node_print=node_print,
+                            )
+
+                            # Passa alla ricerca del prossimo STEP
+                            istart = step_end + 1
+                            break
+                        
+                        # Keyword presenti nello STEP corrente
+                        if "*static" in line_lower:
+                            static = True
+
+                        if "*frequency" in line_lower:
+                            frequency = True
+
+                        if "*node file" in line_lower:
+                            node_file = True
+
+                        if "*el file" in line_lower:
+                            el_file = True
+
+                        if "*node print" in line_lower:
+                            node_print = True
+
+                    else:
+                        raise Exception(
+                            f'E: cannot find "*end step" after line {step_start}'
+                        )
+
+                    break
+                
+            else:
+                break
+        
+        for step, info in self.steps.items():
+            print(step, info)
+    
     def _lines_for(self, file) -> List[str]:
         """
         Resolve which already-read line buffer corresponds to `file`.
@@ -196,6 +283,20 @@ class FEMMesh:
         if file == self.file_ccx:
             return self.ccx_lines
         raise ValueError(f"Unknown source file for parsing: {file!r}")
+
+    def _read_sol(self):
+
+        for step, info in self.steps.items():
+            if info.static and self.static:
+                if not info.node_print: 
+                    outMes = ' E: At the moment implemented only .dat format \n Bye!\n'
+                    raise Exception(outMes)
+                self._readCCX_static()
+            if info.frequency and self.modale:
+                if not info.node_print: 
+                    outMes = ' E: At the moment implemented only .dat format \n Bye!\n'
+                    raise Exception(outMes)
+                self._readCCX_modal()
 
     # ------------------------
     # READ NALL from .inp FILE
@@ -1026,7 +1127,7 @@ class FEMMesh:
         #     msg ="Mesh check Passed"
         #     self.sim_succes.emit(msg,report)
 
-    def _readCCX_displ(self):
+    def _readCCX_static(self):
 
         lines = self.dat_lines  
 
@@ -1039,7 +1140,9 @@ class FEMMesh:
 
                 for k, v in self.node_sets.items():
                     if k.lower() == nameSet.lower():
-                        self.ndisp = v
+                        print(k)
+                        input()
+                        STATIC_SET = v
                         istart = i
                         found = True
                         break
@@ -1054,7 +1157,7 @@ class FEMMesh:
             
             nID, dx, dy, dz = line.split()
             nID = int(nID)
-            ref_nd = self.ndisp.dnall.get(nID)
+            ref_nd = STATIC_SET.dnall.get(nID)
 
             dx  = float(dx)
             dy  = float(dy)
@@ -1063,12 +1166,147 @@ class FEMMesh:
             ref_nd.deyy = dy
             ref_nd.dezz = dz
 
+        for step, info in self.steps.items():
+            if info.static:
+                info.nset = STATIC_SET
+
+    def _readCCX_modal(self):
+
+        lines = self.dat_lines  
+
+        istart    = 0
+        step_id   = 0
+        eig_found = [False] * len(self.reqEig)
+        
+        while istart < len(lines):
+        
+            # Cerca il prossimo EIGENVALUE NUMBER
+            for i, line in enumerate(lines[istart:], start=istart):
+            
+                if "E I G E N V A L U E    N U M B E R" in line:
+                
+                    parts = line.strip().split()
+                    eigNum = int(parts[-1])
+
+                    print(f"Found eigenvalue {eigNum}")
+
+                    eig_start = i
+                    step_id += 1
+
+                    # Trova la fine del blocco:
+                    # prossimo EIGENVALUE oppure EOF
+                    for n, step_line in enumerate(lines[eig_start + 1:],
+                        start=eig_start + 1):
+
+                        # Fine blocco = prossimo eigenvalue
+                        if "E I G E N V A L U E    N U M B E R" in step_line:
+                        
+                            step_end = n
+                            istart = n
+                            break
+                        
+                        # Fine file = fine ultimo eigenvalue
+                        if n == len(lines) - 1:
+                        
+                            step_end = len(lines)
+                            istart = len(lines)
+                            break
+                        
+                    # ---------------------------------------------------------
+                    # Leggi gli spostamenti SOLO se questo eigenvalue è richiesto
+                    # ---------------------------------------------------------
+                    if eigNum in self.reqEig:
+                    
+                        idx = self.reqEig.index(eigNum)
+                        eig_found[idx] = True
+                        
+                        print(f"Reading displacements for eigenvalue {eigNum}")
+                        # Create a NodeSet for this eigenvalue
+                        mode = ModeSet(
+                            name=f"MODE_{eigNum}",
+                            eig = eigNum
+                        )
+                        
+                        for line_disp in lines[eig_start + 1:step_end]:
+                            
+                            if "displacements" in line_disp.lower():
+                                idxN  = line_disp.lower().find("set")
+                                nameSet = line_disp[idxN:].strip().split(" ")[1].lower()
+
+                                for k, v in self.node_sets.items():
+                                    if k.lower() == nameSet.lower():
+                                        STATIC_SET = v
+                                        break
+                    
+                            if not line_disp.strip() or line_disp.startswith("*"):
+                                continue
+                            
+                            try:
+                                nID, dx, dy, dz = line_disp.split()
+                            except ValueError:
+                                # La riga non è una riga di displacement
+                                continue
+                            
+                            nID = int(nID)
+                            ref_nd = STATIC_SET.dnall.get(nID)
+                            
+                            if ref_nd is None:
+                                continue
+
+                            # Create a new cNode
+                            # ------------------
+                            node = cNode(
+                                nID=ref_nd.nID,
+                                dexr=float(dx),
+                                deyr=float(dy),
+                                dezr=float(dz)
+                            )
+
+                            mode.nodes.append(node)
+
+                        # Store the complete ModeSet for this eigenvalue
+                        # ----------------------------------------------
+                        self.ndisp_eig[eigNum] = mode
+
+                    # Se abbiamo raggiunto EOF, esci
+                    if istart >= len(lines):
+                        break
+                    
+                    # Continua dal prossimo eigenvalue
+                    break
+                
+            else:
+                break
+            
+        if not all(eig_found):
+            missing = [
+                eig for eig, found in zip(self.reqEig, eig_found)
+                if not found
+            ]
+
+            raise Exception(
+                f"Cannot find requested eigenvalue(s): {missing}"
+            )
+        
+        for step, info in self.steps.items():
+            if info.frequency:
+                # Assume all mode are on same nset
+                # --------------------------------
+                info.nset = STATIC_SET
+                info.mods = self.ndisp_eig
+
     def _retrieve_set(self):
         
         if self.ret_set == False:
             
+            for step, info in self.steps.items():
+                if info.static and self.static:
+                    ndisp = info.nset
+                if info.frequency and self.modale:
+                    ndisp = info.nset
+
             found = False
-            dat_node_ids = set(self.ndisp.nodes_id)
+            dat_node_ids = set(ndisp.nodes_id)
             for elset in self.element_sets.values():
                 elset_node_ids = list(set(nid for el in elset.elements for nid in el.econn))
                 if dat_node_ids == set(elset_node_ids):
@@ -1089,6 +1327,10 @@ class FEMMesh:
     # Operations exposed as API
     def get_skin(self):
         return fem_operations.get_skin(self)
+
+    # Operations exposed as API
+    def load_data(self):
+        return fem_operations.load_data(self)
 
     # Operations exposed as API
     def show_skin(self):

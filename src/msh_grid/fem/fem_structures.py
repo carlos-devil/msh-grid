@@ -2,6 +2,18 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Tuple
 
 @dataclass
+class cNode:
+
+    nID: int = 0
+    dexr: float = 0
+    deyr: float = 0
+    dezr: float = 0
+    
+    dexi: float = 0
+    deyi: float = 0
+    dezi: float = 0
+
+@dataclass
 class Node:
 
     nID: int = 0
@@ -18,6 +30,35 @@ class NodeSet:
     nodes: List[Node] = field(default_factory=list)
     dnall: Dict = field(default_factory=dict)
 
+    def add_node(self, node: Node):
+        self.nodes.append(node)
+        self.dnall[node.nID] = node  
+    
+    def get_node(self, nid: int) -> Node:
+        """Cerca e restituisce un nodo in base al suo nID."""
+        if nid in self.dnall:
+            return self.dnall[nid]
+        raise ValueError(f"Nodo {nid} non trovato.")
+
+    @property
+    def numNd(self) -> int:
+        """Restituisce dinamicamente il numero di nodi correnti."""
+        return len(self.nodes)
+    
+    @property
+    def nodes_id(self) -> List[int]:
+        """Lista degli ID dei nodi appartenenti al NodeSet"""
+        return [node.nID for node in self.nodes]
+
+@dataclass
+class ModeSet:
+    name: str = ""
+    eig : int = 0
+    nd  : int = 0
+    freq: float = 0.0
+    nodes: List[cNode] = field(default_factory=list)
+    dnall: Dict = field(default_factory=dict)
+    
     def add_node(self, node: Node):
         self.nodes.append(node)
         self.dnall[node.nID] = node  
@@ -150,3 +191,15 @@ class SurfaceSet:
 
     def add_face(self, face: Face):
         self.faces.append(face)
+
+@dataclass
+class LoadStep:
+    start: int
+    end: int
+    static: bool = False
+    frequency: bool = False
+    node_file: bool = False
+    el_file: bool = False
+    node_print: bool = False
+    nset: NodeSet = field(default_factory=lambda: NodeSet())
+    mods: Dict[int, ModeSet] = field(default_factory=dict)

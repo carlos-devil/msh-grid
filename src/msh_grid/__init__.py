@@ -1,3 +1,3 @@
-from msh.msh_class import SimModel
-
-__all__ = ["SimModel"]
+from .msh.msh_class import SimModel
+from .fem.fem_class import FEMMesh
+from .cfd.cfd_class import CFDMesh

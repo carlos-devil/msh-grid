@@ -297,6 +297,7 @@ def get_skin(self: FEMMesh):
     # if exist check if is a suSet or elSet
     # -------------------------------------
     if self.disp_set:
+        print("disp_set")
 
         try: 
             # try first w suSet
@@ -338,6 +339,23 @@ def get_skin(self: FEMMesh):
     celltypes = np.full(num_elems, elType, dtype=np.uint8)
     SKIN = pv.UnstructuredGrid(cells, celltypes, points)
 
+    pl = pv.Plotter()
+
+    pl.add_mesh(
+        SKIN,
+        # scalar_bar_args=sargs,
+        ambient=0.7,
+        opacity=0.5,
+        line_width=2,
+        # color=col,
+        show_edges=True,
+        # scalars="Displ"
+    )
+
+    pl.show_axes()
+    pl.show()
+    pl.close()
+
     # check mesh integrity
     # --------------------
     self.report = SKIN.validate_mesh(exclude_fields=['unused_points'], report_body='fields')
@@ -350,16 +368,37 @@ def get_skin(self: FEMMesh):
 
     self.pv_fem_skin    = SKIN.copy()
     self.pv_fem_skin_or = SKIN.copy()
-    
-    self.pv_fem_skin.points    *= self.lfem
-    self.pv_fem_skin_or.points *= self.lfem
 
-    blade = np.array([[nd.x, nd.y, nd.z] for nd in self.ndisp.nodes])
+    self.pv_fem_skin.points*= self.lfem
+    
+    for step, info in self.steps.items():
+        if info.static and self.static:
+            ndisp = info.nset
+        if info.frequency and self.modale:
+            ndisp = info.nset
+
+    blade = np.array([[nd.x, nd.y, nd.z] for nd in ndisp.nodes])
     blade *= self.lfem
     
     print(" -> save dim FEM skin to FEM_blade_skin.csv")
     fmt = '%1.6e', '%1.6e', '%1.6e'
     np.savetxt(os.path.join(self.spath, 'FEM_blade_skin.csv'), blade, fmt=fmt, delimiter=' , ')
+    
+    # # load dim displacements
+    # # ----------------------
+    # dispxyz = np.array([[nd.dexx, nd.deyy, nd.dezz] for nd in self.nall.nodes])
+    # displ = np.sqrt(dispxyz[:, 0]**2 + dispxyz[:, 1]**2 + dispxyz[:, 2]**2)
+
+    # # inizialize FEM Displacements #
+    # # ============================ #
+    # self.pv_fem_skin['Dixyz']  = dispxyz
+    # self.pv_fem_skin['Dixyz'] *= self.lfem
+
+    # self.pv_fem_skin["Displ"]  = displ
+    # self.pv_fem_skin["Displ"] *= self.lfem
+
+    # self.pv_fem_skin_or['Dixyz']  = dispxyz
+    # self.pv_fem_skin_or["Displ"]  = displ
 
     # compute also first order FEM skin
     # ---------------------------------
@@ -400,30 +439,80 @@ def get_skin(self: FEMMesh):
     cells = np.column_stack([np.full(num_elems, nconn), fa_conn])
     celltypes = np.full(num_elems, elType, dtype=np.uint8)
     SKIN = pv.UnstructuredGrid(cells, celltypes, points)
-
+    
     self.pv_fem_skin_FO = SKIN.copy()
 
-    # self.pv_fem_skin_or_FO = SKIN.copy()
-    # self.pv_fem_skin_or_FO.points *= self.lfem
-
     return True
+
+def load_data(self: FEMMesh):
+
+    load_static = False
+    load_modale = False
+
+    for step, info in self.steps.items():
+        if info.static and self.static:
+            load_static = True
+            break
+        if info.frequency and self.modale:
+            load_modale = True
+            break
+    
+    if load_static:
+
+        # load dim displacements
+        # ----------------------
+        dispxyz = np.array([[nd.dexx, nd.deyy, nd.dezz] for nd in self.nall.nodes])
+        displ = np.sqrt(dispxyz[:, 0]**2 + dispxyz[:, 1]**2 + dispxyz[:, 2]**2)
+
+        # inizialize FEM Displacements #
+        # ============================ #
+        self.pv_fem_skin['Dixyz']  = dispxyz
+        self.pv_fem_skin['Dixyz'] *= self.lfem
+
+        self.pv_fem_skin["Displ"]  = displ
+        self.pv_fem_skin["Displ"] *= self.lfem
+
+        self.pv_fem_skin_or['Dixyz']  = dispxyz
+        self.pv_fem_skin_or["Displ"]  = displ
+
+    if load_modale:
+        
+def get_rpt(self: FEMMesh):
+
+    cells = self.pv_fem_skin_or.cells_dict
+    with open("tmesh.txt", 'w') as tm:
+        tm.write(f"{len(cells)*2}\n")
+        
+        for cell in cells:
+            tm.write(f"{int(cell[1]+1)} {int(cell[2]+1)} {int(cell[4]+1)}\n")
+            tm.write(f"{int(cell[2]+1)} {int(cell[3]+1)} {int(cell[4]+1)}\n")
+        tm.write("*\n")
+
+        tm.write(f"{self.ndisp.numNd}\n")
+
+        for node in self.ndisp.nodes:
+            tm.write(f"{node.nID:d}  {node.x:.6e}  {node.y:.6e}  {node.z:.6e}\n")
+    
+    Freq=100
+    with open(f"mode_{1}.rpt", 'w') as rpt:
+        rpt.write(f"Freq.={Freq:.4f}\n")
+        rpt.write(f"\n")
+        rpt.write(f"\n")
+        rpt.write(f"-Source ID--Entity ID--X Component---Y Component---Z Component--\n")
+        for node in self.ndisp.nodes:
+            rpt.write(f"    1        {node.nID:d}     {node.dexx:.6e}  {node.deyy:.6e}  {node.dezz:.6e}\n")
 
 
 def show_skin(self: FEMMesh, col="green"):
 
     FEM = self.pv_fem_skin.copy()
-    
-    # save dim displacements
-    # -------------------------------
-    dispxyz = np.array([[nd.dexx, nd.deyy, nd.dezz] for nd in self.nall.nodes])
-    displ = np.sqrt(dispxyz[:, 0]**2 + dispxyz[:, 1]**2 + dispxyz[:, 2]**2)
-
-    FEM["Displ"] = displ * self.lfem
 
     pl = pv.Plotter()
+    sargs = dict(vertical=False,title="Displ[m]", interactive=True)  # Simply make the bar interactive
 
     pl.add_mesh(
         FEM,
+        scalar_bar_args=sargs,
         ambient=0.7,
         opacity=0.5,
         line_width=2,
