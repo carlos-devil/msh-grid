@@ -6,6 +6,7 @@ venv/
 dist/
 build/
 
+rptExplor.py
 # CFD files
 m3d.01
 u.dat

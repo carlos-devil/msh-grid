@@ -58,12 +58,23 @@ class ModeSet:
     freq: float = 0.0
     nodes: List[cNode] = field(default_factory=list)
     dnall: Dict = field(default_factory=dict)
-    
-    def add_node(self, node: Node):
+
+    def add_node(self, node: cNode):
         self.nodes.append(node)
         self.dnall[node.nID] = node  
     
-    def get_node(self, nid: int) -> Node:
+    def upd_node(self, nid: int, dexi: float, deyi: float, dezi: float):
+        """Aggiorna le componenti immaginarie di un nodo esistente."""
+        if nid not in self.dnall:
+            raise ValueError(f"Nodo {nid} non trovato.")
+
+        node = self.dnall[nid]
+
+        node.dexi = dexi
+        node.deyi = deyi
+        node.dezi = dezi
+
+    def get_node(self, nid: int) -> cNode:
         """Cerca e restituisce un nodo in base al suo nID."""
         if nid in self.dnall:
             return self.dnall[nid]
@@ -194,12 +205,26 @@ class SurfaceSet:
 
 @dataclass
 class LoadStep:
+    """
+    Data associated with one CalculiX load step.
+
+    Attributes
+    ----------
+    modes : Dict[tuple[int, int], List[ModeSet]]
+        Modes indexed by (nodal_diameter, eigenvalue).
+    """
+
     start: int
     end: int
     static: bool = False
     frequency: bool = False
+    nfreq    : int = 0
+    ndmin    : int = -1
+    ndmax    : int = -1
     node_file: bool = False
     el_file: bool = False
     node_print: bool = False
     nset: NodeSet = field(default_factory=lambda: NodeSet())
-    mods: Dict[int, ModeSet] = field(default_factory=dict)
+    
+    # Modes indexed by (nodal_diameter, eigenvalue)
+    modes: Dict[Tuple[int, int], ModeSet] = field(default_factory=dict)

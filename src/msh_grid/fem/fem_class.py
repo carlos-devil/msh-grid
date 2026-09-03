@@ -1,4 +1,6 @@
 import os
+import re
+
 import numpy as np
 import pyvista as pv
 
@@ -43,7 +45,12 @@ class FEMMesh:
 
     name_inp: str = ""
     file_inp: str = ""
+    
+    cplx_modes: bool = False
 
+    freq: List[float] = field(default_factory=list)
+    nd: List[int] = field(default_factory=list)
+    freq_family: List[int] = field(default_factory=list)    
     static: bool = False
     modale: bool = False
     
@@ -64,7 +71,6 @@ class FEMMesh:
 
     # ----------------------
     ndisp: NodeSet = field(default_factory=lambda: NodeSet())
-    ndisp_eig: Dict[int, ModeSet] = field(default_factory=dict)
 
     # disp_set holds one of: None (not yet resolved), False (resolved, no
     # matching set found), or an ElementSet/SurfaceSet (resolved, found).
@@ -199,13 +205,17 @@ class FEMMesh:
             for i, line in enumerate(lines[istart:], start=istart):
             
                 if "*step" in line.lower():
-                
                     step_start = i
                     step_id += 1
 
                     # Reset delle informazioni per il nuovo STEP
                     static = False
+
                     frequency = False
+                    nfreq     = 0
+                    ndmin = -1
+                    ndmax = -1
+
                     node_file = False
                     el_file = False
                     node_print = False
@@ -215,6 +225,32 @@ class FEMMesh:
                         lines[step_start + 1:],
                         start=step_start + 1
                     ):
+
+                        if frequency and nfreq == 0: 
+                            if step_line.startswith("*"):
+                                raise ValueError("cannot find n freq after *frequency step")
+
+                            if step_line.strip().isdigit():
+                                nfreq = int(step_line.strip())
+   
+                        if frequency and nfreq > 0 and ndmin==-1: 
+                            if step_line.startswith("*SELECT CYCLIC SYMMETRY MODES"):
+                                self.cplx_modes = True
+                                idxN  = step_line.lower().find("modes")
+                                ndSet = step_line[idxN:].strip().split(" ")
+                                for item in ndSet:
+                                    if item.lower().startswith('nmin'):
+                                        ndmin = int(item.split('=')[1].rstrip(','))
+
+                                    elif item.lower().startswith('nmax'):
+                                        ndmax = int(item.split('=')[1].rstrip(','))
+
+                                # legend:
+                                #  - if nmin=0 and nmax=null => only nd = 0
+                                #  - if nmax=x and nmin=null => from 0 -> x
+
+                                if ndmin == -1 and ndmax!= -1: ndmin = 0
+                                if ndmin ==  0 and ndmax== -1: ndmax = 0
 
                         line_lower = step_line.lower()
 
@@ -228,6 +264,9 @@ class FEMMesh:
                                 end=step_end,
                                 static=static,
                                 frequency=frequency,
+                                nfreq=nfreq,
+                                ndmin=ndmin,
+                                ndmax=ndmax,
                                 node_file=node_file,
                                 el_file=el_file,
                                 node_print=node_print,
@@ -262,10 +301,7 @@ class FEMMesh:
                 
             else:
                 break
-        
-        for step, info in self.steps.items():
-            print(step, info)
-    
+
     def _lines_for(self, file) -> List[str]:
         """
         Resolve which already-read line buffer corresponds to `file`.
@@ -761,375 +797,13 @@ class FEMMesh:
         p.add_legend()
 
 
-    def show_ccx(self, nblocks=1, step=1, col="green"):
-
-        if nblocks < 1 and nblocks != -1:
-            raise ValueError("nblocks must be >= 1")
-
-        if step < 1:
-            raise ValueError("step must be >= 1")
-        
-            # retrieve some vars
-        # ------------------
-        nall = self.nall
-        eall = self.eall
-
-        # retrieve ccx sets
-        # -----------------
-        ndsets = self.node_sets.values()
-        elsets = self.element_sets.values()
-        susets = self.surface_sets.values()
-
-        mNblocks = pv.MultiBlock()
-        for n, ndset in enumerate(ndsets):
-
-            nd_point = np.array([[nd.x, nd.y, nd.z] for nd in ndset.nodes]) 
-            mNdset = pv.PolyData(nd_point)
-
-            mNblocks.append(mNdset)
-            mNblocks.set_block_name(n, ndset.name)
-
-        # retrieve all node coordinate from Nall (cached)
-        # -----------------------------------------------
-        points  = self.get_points_array()
-
-        # Retrieve 3D element sets
-        # ========================
-        # finally assemble mesh FEM
-        # -------------------------
-        mEblocks = pv.MultiBlock()
-        mEblocks_fo = pv.MultiBlock()
-
-        for e, elset in enumerate(elsets):
-
-            # retrieve all elem connectivity from Eall
-            # ----------------------------------------
-            el_conn = np.array([el.econn for el in elset.elements])  # (nelements, nconn)
-            el_conn -= 1  # convert 1-based to 0-based for VTK
-
-            # retieve elem connectivity size
-            # ------------------------------
-            nconn = elset.nconn
-
-            # compute number of elem in Eall
-            # ------------------------------
-            num_elems = len(elset.elements)
-
-            # prepare cell array for pyvista
-            # ------------------------------
-            # -> tell for each elem its connectivity
-            # -> -----------------------------------
-            cells = np.column_stack([np.full(num_elems, nconn), el_conn])
-
-            # define cell type for pyvista
-            # ----------------------------
-            elType = vtk_cell_map.get(elset.etype)
-            if elType == None: raise ValueError("elem type=", eall.etype, "not supported yet")
-            celltypes = np.full(num_elems, elType, dtype=np.uint8)
-
-            mElset = pv.UnstructuredGrid(cells, celltypes, points)
-
-            mEblocks.append(mElset)
-            mEblocks.set_block_name(e, elset.name)
-
-            # retrieve first order element from second order
-            # ----------------------------------------------
-            fo_eltype  = eltype_2to1.get(elset.etype)
-            fo_nconn   = elType_nconn.get(fo_eltype)
-            fo_el_conn = el_conn[:, :fo_nconn]
-
-            cells = np.column_stack([np.full(num_elems, fo_nconn), fo_el_conn])
-
-            fo_elType  = vtk_cell_map.get(fo_eltype)
-            if fo_elType == None: raise ValueError("elem type=", fo_eltype, "not supported yet")
-            celltypes = np.full(num_elems, fo_elType, dtype=np.uint8)
-
-            mElset_fo = pv.UnstructuredGrid(cells, celltypes, points)
-            mEblocks_fo.append(mElset_fo)
-            mEblocks_fo.set_block_name(e, elset.name)
-
-        # # check mesh integrity
-        # # --------------------
-        # report = mEblocks_fo.validate_mesh(exclude_fields=['unused_points'], report_body='fields')
-
-        # if not report.is_valid:
-        #     msg ="Error in FEM Mesh"
-        #     self.sim_errors.emit(msg,report)
-
-        # elif report.is_valid:
-        #     msg ="Mesh check Passed"
-        #     self.sim_succes.emit(msg,report)
-
-        def generate_report(dataset, level=0):
-
-            # Setup spacing for nested blocks
-            indent = "    " * level
-
-            if level == 0:
-                print("==================================================")
-                print("          COMPOSITE MESH DETAILED REPORT          ")
-                print("==================================================")
-                if isinstance(dataset, pv.MultiBlock):
-                    print(f"Total Top-Level Blocks: {dataset.n_blocks}\n")
-                else:
-                    print(f"Dataset Type: {type(dataset).__name__}\n")
-
-            # 1. Handle MultiBlock Containers
-            if isinstance(dataset, pv.MultiBlock):
-                for i in range(dataset.n_blocks):
-                    name = dataset.get_block_name(i) or f"Block_{i}"
-                    block = dataset[i]
-
-                    print(f"{indent}👉 Block [{i}]: '{name}'")
-                    if block is None:
-                        print(f"{indent}   [Empty Block]")
-                        continue
-
-                    print(f"{indent}   • Data Type: {type(block).__name__}")
-
-                    # Recurse down into the block
-                    generate_report(block, level=level + 1)
-                    print(f"{indent}" + "-" * 40)
-
-            # 2. Handle Geometric Datasets (UnstructuredGrid, PolyData, etc.)
-            elif hasattr(dataset, 'distinct_cell_types'):
-                print(f"{indent}   • Total Cells:  {dataset.n_cells}")
-                print(f"{indent}   • Total Points: {dataset.n_points}")
-
-                # Loop through the native PyVista CellType Enum objects
-                for cell_enum in dataset.distinct_cell_types:
-                    # Count occurrences by comparing the enum's underlying integer value
-                    cell_count = np.sum(dataset.celltypes == cell_enum.value)
-                    print(f"{indent}   • Element Types: {cell_enum.name}")
-
-            # 3. Handle Tabular Data (Tables without geometry)
-            elif isinstance(dataset, pv.Table):
-                print(f"{indent}   • Columns (Arrays): {list(dataset.keys())}")
-                print(f"{indent}   • Number of Rows:   {dataset.n_rows}")
-
-            else:
-                print(f"{indent}   • Metadata or Non-Standard Data Type")
-
-        # generate_report(mEblocks_fo)
-
-        # if not report.is_valid:
-            # raise ValueError("Found Error/s in FEM Mesh\n check printed output\n")
-
-        # Retrieve 2D surface sets
-        # ========================
-        mSblocks = pv.MultiBlock()
-        mSblocks_fo = pv.MultiBlock()
-        for s, suset in enumerate(susets):
-
-            # define cell type for pyvista
-            # ----------------------------
-            elType = elType_facetype.get(self.eall.etype)
-            nconn  = facetype_nconn.get(elType)
-            if nconn is None: raise ValueError("2D elem type=", elType, "not supported yet")
-
-            # compute number of elem in blade
-            # -------------------------------
-            num_elems = len(suset.faces)
-
-            # retrieve all elem connectivity from Eall
-            # ----------------------------------------
-            fa_conn = np.array([fa.fconn for fa in suset.faces])  # (nelements, nconn)
-            fa_conn -= 1  # convert 1-based to 0-based for VTK
-
-            # prepare cell array for pyvista
-            # ------------------------------
-            # -> tell for each elem its connectivity
-            # -> -----------------------------------
-            cells = np.column_stack([np.full(num_elems, nconn), fa_conn])
-
-            celltypes = np.full(num_elems, elType, dtype=np.uint8)
-            mSurf = pv.UnstructuredGrid(cells, celltypes, points)
-
-            mSblocks.append(mSurf)
-            mSblocks.set_block_name(s, suset.name)
-
-            # retrieve first order element from second order
-            # ----------------------------------------------
-            # define cell type for pyvista
-            # ----------------------------
-            fo_eltype = eltype_2to1.get(self.eall.etype)
-            fo_elType = elType_facetype.get(fo_eltype)
-            fo_nconn  = facetype_nconn.get(fo_elType)
-            if fo_nconn is None: raise ValueError("2D elem type=", fo_elType, "not supported yet")
-
-            fo_fa_conn = fa_conn[:, :fo_nconn]
-
-            # prepare cell array for pyvista
-            # ------------------------------
-            # -> tell for each elem its connectivity
-            # -> -----------------------------------
-            cells = np.column_stack([np.full(num_elems, fo_nconn), fo_fa_conn])
-
-            celltypes = np.full(num_elems, fo_elType, dtype=np.uint8)
-            mSurf_fo = pv.UnstructuredGrid(cells, celltypes, points)
-
-            mSblocks_fo.append(mSurf_fo)
-            mSblocks_fo.set_block_name(s, suset.name)
-
-        # prepare pyvista plotter
-        # -----------------------
-        pv.global_theme.color_cycler = 'default'
-        p = pv.Plotter(shape=(1, 3), window_size = (1600, 900) ,notebook=False)  
-        p.enable_parallel_projection()
-
-        p.subplot(0, 0)
-        p.add_title('Element Sets', font='courier', color='w', font_size=9)
-        p.renderer.set_color_cycler('default')
-        actors_efo, widgets_efo = self.add_Eblocks(p, mEblocks_fo, order=1)
-        actors_eso, widgets_eso = self.add_Eblocks(p, mEblocks, order=2)
-
-        p.subplot(0, 1)
-        p.add_title('Surface Sets', font='courier', color='w', font_size=9)
-        actors_sfo, widgets_sfo = self.add_Sblocks(p, mSblocks_fo, 1)
-        actors_sso, widgets_sso = self.add_Sblocks(p, mSblocks, 2)
-
-        p.subplot(0, 2)
-        p.add_title('Node Sets', font='courier', color='w', font_size=9)
-        self.add_Nblocks(p, mNblocks)
-
-        def set_eactors_enabled(actors_on, actors_off, widgets_on, widgets_off):
-            p.subplot(0, 0)
-
-            legend_entries = []
-            # Hide the actors you don't want to see
-            for actor in actors_off.values():
-                actor.SetVisibility(False)
-
-            # Show the actors you want to see
-            for name, actor in actors_on.items():
-                actor.SetVisibility(True)
-                legend_entries.append([name, actor.prop.color])
-
-            for widget in widgets_off.values():
-                widget.Off()
-                widget.GetRepresentation().SetVisibility(False)  # Hides it from the screen
-
-            for widget in widgets_on.values():
-                widget.On()
-                widget.GetRepresentation().SetVisibility(True)   # Shows it on the screen
-                widget.GetRepresentation().SetState(1)
-
-            p.remove_legend()  
-            p.add_legend(labels=legend_entries)  
-
-        def set_sactors_enabled(actors_on, actors_off, widgets_on, widgets_off):
-
-            p.subplot(0, 1)
-
-            legend_entries = []
-            # Hide the actors you don't want to see
-            for actor in actors_off.values():
-                actor.SetVisibility(False)
-
-            # Show the actors you want to see
-            for name, actor in actors_on.items():
-                actor.SetVisibility(True)
-                legend_entries.append([name, actor.prop.color])
-
-            for widget in widgets_off.values():
-                widget.Off()
-                widget.GetRepresentation().SetVisibility(False)  # Hides it from the screen
-
-            for widget in widgets_on.values():
-                widget.On()
-                widget.GetRepresentation().SetVisibility(True)   # Shows it on the screen
-                widget.GetRepresentation().SetState(1)
-
-            p.remove_legend()  # Wipe the old legend off the screen
-            p.add_legend(labels=legend_entries)  # Create a fresh one with only the active items
-
-        set_eactors_enabled(actors_efo, actors_eso, widgets_efo, widgets_eso)
-        set_sactors_enabled(actors_sfo, actors_sso, widgets_sfo, widgets_sso)
-
-        def toggle_eorder(value):
-
-            if value == '1st Order': 
-                set_eactors_enabled(actors_efo, actors_eso, widgets_efo, widgets_eso)
-            elif value == '2nd Order':    
-                set_eactors_enabled(actors_eso, actors_efo, widgets_eso, widgets_efo)
-
-        pv.global_theme.slider_styles.modern.slider_width = 0.02
-        pv.global_theme.slider_styles.modern.tube_width = 0.02
-        pv.global_theme.slider_styles.modern.slider_length = 0.04
-        pv.global_theme.slider_styles.modern.cap_width = 0.01
-
-        p.subplot(0, 0)
-        p.add_text_slider_widget(
-            toggle_eorder,
-            pointa = (0.5, 0.1),
-            pointb = (0.6, 0.1),
-            data=['1st Order', '2nd Order'],
-            value=0,  # Start on '1st Order'
-            style='modern'
-        )
-
-        def toggle_sorder(value):
-
-            if value == '1st Order':    
-                set_sactors_enabled(actors_sfo, actors_sso, widgets_sfo, widgets_sso)
-            elif value == '2nd Order': 
-                set_sactors_enabled(actors_sso, actors_sfo, widgets_sso, widgets_sfo)
-
-        p.subplot(0, 1)
-        p.add_text_slider_widget(
-            toggle_sorder,
-            pointa = (0.5, 0.1),
-            pointb = (0.6, 0.1),
-            data=['1st Order', '2nd Order'],
-            value=0,  # Start on '1st Order'
-            style='modern'
-        )
-        p.background_color = '#52576e'
-
-        renderers = [
-            ("elsets", elsets, p.renderers[0]),
-            ("susets", susets, p.renderers[1]),
-            ("ndsets", ndsets, p.renderers[2]),
-        ]
-
-        # keep only non-empty
-        active = [(name, r) for name, data, r in renderers if data]
-
-        n = len(active)
-
-        if n == 0:
-            raise ValueError("Nothing to display")
-
-        # redistribute viewports
-        for i, (_, renderer) in enumerate(active):
-            xmin = i / n
-            xmax = (i + 1) / n
-            renderer.SetViewport(xmin, 0, xmax, 1)
-
-        # hide inactive renderers
-        for name, data, renderer in renderers:
-            if not data:
-                renderer.SetViewport(0, 0, 0, 0)
-
-        p.link_views()
-        p.show()
-        p.close()
-
-        # # check mesh integrity
-        # # --------------------
-        # report = mEblocks_fo.validate_mesh(exclude_fields=['unused_points'], report_body='fields')
-
-        # if not report.is_valid:
-        #     msg ="Error in FEM Mesh"
-        #     self.sim_errors.emit(msg,report)
-
-        # elif report.is_valid:
-        #     msg ="Mesh check Passed"
-        #     self.sim_succes.emit(msg,report)
-
     def _readCCX_static(self):
 
         lines = self.dat_lines  
+
+        dispxyz = np.array([[nd.dexx, nd.deyy, nd.dezz] for nd in self.nall.nodes])
+        print(dispxyz)
+        input()
 
         istart = None
         found = False
@@ -1140,8 +814,6 @@ class FEMMesh:
 
                 for k, v in self.node_sets.items():
                     if k.lower() == nameSet.lower():
-                        print(k)
-                        input()
                         STATIC_SET = v
                         istart = i
                         found = True
@@ -1169,131 +841,276 @@ class FEMMesh:
         for step, info in self.steps.items():
             if info.static:
                 info.nset = STATIC_SET
-
+    
     def _readCCX_modal(self):
-
-        lines = self.dat_lines  
-
-        istart    = 0
-        step_id   = 0
-        eig_found = [False] * len(self.reqEig)
         
-        while istart < len(lines):
+        """Parses CalculiX cyclic symmetry output where frequencies and 
+        displacements are grouped strictly by Nodal Diameter.
+        """
+
+        modes: Dict[tuple, ModeSet] = {}
+
+        # 1. Define section headers
+        headers = [
+            r"^\s*E\s*I\s*G\s*E\s*N\s*V\s*A\s*L\s*U\s*E\s+O\s*U\s*T\s*P\s*U\s*T\s*$",
+            r"^\s*P\s*A\s*R\s*T\s*I\s*C\s*I\s*P\s*A\s*T\s*I\s*O\s*N\s+F\s*A\s*C\s*T\s*O\s*R\s*S\s*$",
+            r"^\s*E\s*F\s*F\s*E\s*C\s*T\s*I\s*V\s*E\s+M\s*O\s*D\s*A\s*L\s+M\s*A\s*S\s*S\s*$",
+            r"^\s*T\s*O\s*T\s*A\s*L\s+E\s*F\s*F\s*E\s*C\s*T\s*I\s*V\s*E\s+M\s*A\s*S\s*S\s*$",
+            r"^\s*E\s*I\s*G\s*E\s*N\s*V\s*A\s*L\s*U\s*E\s+N\s*U\s*M\s*B\s*E\s*R(?:\s+\d+)?\s*$",        
+            r"^\s*R\s*E\s*A\s*L\s+P\s*A\s*R\s*T\s*$",
+            r"^\s*I\s*M\s*A\s*G\s*I\s*N\s*A\s*R\s*Y\s+P\s*A\s*R\s*T\s*$",
+        ]
+    
+        # 2. Combine with capturing group parentheses (...)
+        pattern = r"(?m)(" + "|".join(headers) + r")"
+    
+        # 3. Split the whole file. 
+        # Output list format: [preamble, Header1, Block1, Header2, Block2, ...]
+        with open(self.file_dat, "r") as f:
+            DAT_LINES = f.read()
+
+        dat_blocks = re.split(pattern, DAT_LINES)
+        print(f"Preamble at top of file:\n{dat_blocks[0].strip()}\n" + "=" * 40)
+
+        # Process Header + Content pairs
+        for i in range(1, len(dat_blocks), 2):
+            header = dat_blocks[i].strip()
+            B_DATA   = dat_blocks[i + 1].strip()
         
-            # Cerca il prossimo EIGENVALUE NUMBER
-            for i, line in enumerate(lines[istart:], start=istart):
-            
-                if "E I G E N V A L U E    N U M B E R" in line:
+            # print(f"HEADER KEY: {header}")
+            if re.search(
+                r"E\s*I\s*G\s*E\s*N\s*V\s*A\s*L\s*U\s*E\s+O\s*U\s*T\s*P\s*U\s*T",
+                header
+            ):
+                print(">>> This is the EIGENVALUE OUTPUT section")
+                print("-" * 40)
                 
-                    parts = line.strip().split()
-                    eigNum = int(parts[-1])
+                md_fam = []
+                freq = []
+                nd = []
 
-                    print(f"Found eigenvalue {eigNum}")
-
-                    eig_start = i
-                    step_id += 1
-
-                    # Trova la fine del blocco:
-                    # prossimo EIGENVALUE oppure EOF
-                    for n, step_line in enumerate(lines[eig_start + 1:],
-                        start=eig_start + 1):
-
-                        # Fine blocco = prossimo eigenvalue
-                        if "E I G E N V A L U E    N U M B E R" in step_line:
-                        
-                            step_end = n
-                            istart = n
-                            break
-                        
-                        # Fine file = fine ultimo eigenvalue
-                        if n == len(lines) - 1:
-                        
-                            step_end = len(lines)
-                            istart = len(lines)
-                            break
-                        
-                    # ---------------------------------------------------------
-                    # Leggi gli spostamenti SOLO se questo eigenvalue è richiesto
-                    # ---------------------------------------------------------
-                    if eigNum in self.reqEig:
+                for line in B_DATA.splitlines():
                     
-                        idx = self.reqEig.index(eigNum)
-                        eig_found[idx] = True
-                        
-                        print(f"Reading displacements for eigenvalue {eigNum}")
-                        # Create a NodeSet for this eigenvalue
-                        mode = ModeSet(
-                            name=f"MODE_{eigNum}",
-                            eig = eigNum
-                        )
-                        
-                        for line_disp in lines[eig_start + 1:step_end]:
-                            
-                            if "displacements" in line_disp.lower():
-                                idxN  = line_disp.lower().find("set")
-                                nameSet = line_disp[idxN:].strip().split(" ")[1].lower()
+                    if not line.strip():
+                        continue
+                    p = line.split()
+                    
+                    if not self.cplx_modes:
+                        try:
 
+                            md_num = int(p[0])
+                            md_fre = float(p[3])
+                            
+                            md_fam.append(md_num)
+                            freq.append(md_fre)
+
+                        except ValueError:
+                            continue
+
+                    if self.cplx_modes:
+                        try:
+
+                            nd_num = int(p[0])
+                            md_num = int(p[1])
+                            md_fre = float(p[4])
+                            
+                            # nd.append(nd_num)
+                            md_fam.append(md_num)
+                            freq.append(md_fre)
+
+                        except ValueError:
+                            continue
+                    
+            eig_match = re.search(
+                r"^\s*E\s*I\s*G\s*E\s*N\s*V\s*A\s*L\s*U\s*E\s+N\s*U\s*M\s*B\s*E\s*R(?:\s+(\d+))?\s*$",
+                header
+            )
+
+            if eig_match:
+                EIG_NUM = int(eig_match.group(1)) 
+                print(f">>> Eigenvalue number: {EIG_NUM}")
+                print("-" * 40)
+                
+                # Create a ModeSet for this eigenvalue
+                # ------------------------------------
+                mode = ModeSet(
+                    name=f"MODE_{EIG_NUM}",
+                    eig  = EIG_NUM,
+                    freq = freq[EIG_NUM-1]
+                    # nd   = 
+                )
+
+                if not self.cplx_modes:
+
+                    for line in B_DATA.splitlines():
+                        
+                        if not line.strip():
+                            continue
+
+                        if "displacements" in line.lower():
+                            idxN  = line.lower().find("set")
+                            nameSet = line[idxN:].strip().split(" ")[1].lower()
+                            if nameSet == "nall":
+                                DATA_SET = self.nall
+                            else:
                                 for k, v in self.node_sets.items():
                                     if k.lower() == nameSet.lower():
-                                        STATIC_SET = v
+                                        DATA_SET = v
                                         break
-                    
-                            if not line_disp.strip() or line_disp.startswith("*"):
-                                continue
-                            
-                            try:
-                                nID, dx, dy, dz = line_disp.split()
-                            except ValueError:
-                                # La riga non è una riga di displacement
-                                continue
-                            
+                            continue
+                                    
+                        p = line.split()
+
+                        try:
+
+                            nID  = int(p[0])
+                            dexx = float(p[1])
+                            deyy = float(p[2])
+                            dezz = float(p[3])
+
+
                             nID = int(nID)
-                            ref_nd = STATIC_SET.dnall.get(nID)
-                            
-                            if ref_nd is None:
-                                continue
+                            ref_nd = DATA_SET.dnall.get(nID)
 
                             # Create a new cNode
                             # ------------------
                             node = cNode(
                                 nID=ref_nd.nID,
-                                dexr=float(dx),
-                                deyr=float(dy),
-                                dezr=float(dz)
+                                dexr=float(dexx),
+                                deyr=float(deyy),
+                                dezr=float(dezz)
+                            )
+                            
+                            mode.add_node(node)
+
+                        except ValueError:
+                            continue
+                
+                    # print(mode.name)
+                    # Store the ModeSet for this eigenvalue
+                    # -------------------------------------
+                    modes[0, EIG_NUM] = mode
+
+            if self.cplx_modes:
+                
+                real_match = re.search(
+                    r"^\s*R\s*E\s*A\s*L\s+P\s*A\s*R\s*T\s*$",
+                    header
+                )
+                if real_match:
+                    print(">>> This is the REAL PART section")
+                    print(f"DATA BLOCK (First 10 lines):\n" + "\n".join(B_DATA.splitlines()[:10]))
+                    print("-" * 40)
+                    # input()
+
+                    for line in B_DATA.splitlines():
+
+                        if not line.strip():
+                            continue
+
+                        if "displacements" in line.lower():
+                            idxN  = line.lower().find("set")
+                            nameSet = line[idxN:].strip().split(" ")[1].lower()
+                            if nameSet == "nall":
+                                DATA_SET = self.nall
+                            else:
+                                for k, v in self.node_sets.items():
+                                    if k.lower() == nameSet.lower():
+                                        DATA_SET = v
+                                        break
+                            continue
+
+                        p = line.split()
+
+                        try:
+
+                            nID  = int(p[0])
+                            dexx = float(p[1])
+                            deyy = float(p[2])
+                            dezz = float(p[3])
+
+
+                            nID = int(nID)
+                            ref_nd = DATA_SET.dnall.get(nID)
+
+                            # Create a new cNode
+                            # ------------------
+                            node = cNode(
+                                nID=ref_nd.nID,
+                                dexr=float(dexx),
+                                deyr=float(deyy),
+                                dezr=float(dezz)
                             )
 
-                            mode.nodes.append(node)
+                            mode.add_node(node)
 
-                        # Store the complete ModeSet for this eigenvalue
-                        # ----------------------------------------------
-                        self.ndisp_eig[eigNum] = mode
+                        except ValueError:
+                            continue
+                    # print(mode.name)
 
-                    # Se abbiamo raggiunto EOF, esci
-                    if istart >= len(lines):
-                        break
-                    
-                    # Continua dal prossimo eigenvalue
-                    break
+                    # Store the ModeSet for this eigenvalue
+                    # -------------------------------------
+                    # modes[0, EIG_NUM] = mode
                 
-            else:
-                break
-            
-        if not all(eig_found):
-            missing = [
-                eig for eig, found in zip(self.reqEig, eig_found)
-                if not found
-            ]
+                imag_match = re.search(
+                    r"^\s*I\s*M\s*A\s*G\s*I\s*N\s*A\s*R\s*Y\s+P\s*A\s*R\s*T\s*$",
+                    header
+                )
+                if imag_match:
+                    print(">>> This is the IMAG PART section")
 
-            raise Exception(
-                f"Cannot find requested eigenvalue(s): {missing}"
-            )
-        
+                    print(f"DATA BLOCK (First 10 lines):\n" + "\n".join(B_DATA.splitlines()[:10]))
+                    print("-" * 40)
+                    # input()
+            
+                    for line in B_DATA.splitlines():
+                        
+                        if not line.strip():
+                            continue
+                        
+                        
+                        if "displacements" in line.lower():
+                            idxN  = line.lower().find("set")
+                            nameSet = line[idxN:].strip().split(" ")[1].lower()
+                            if nameSet == "nall":
+                                DATA_SET = self.nall
+                            else:
+                                for k, v in self.node_sets.items():
+                                    if k.lower() == nameSet.lower():
+                                        DATA_SET = v
+                                        break
+                            continue
+                        p = line.split()
+
+                        try:
+
+                            nID  = int(p[0])
+                            dexi = float(p[1])
+                            deyi = float(p[2])
+                            dezi = float(p[3])
+
+
+                            nID = int(nID)
+                            mode.upd_node(nID, dexi, deyi, dezi)
+
+                        except ValueError:
+                            continue
+
+                    # Store the ModeSet for this eigenvalue
+                    # -------------------------------------
+                    modes[nd_num, EIG_NUM] = mode
+
         for step, info in self.steps.items():
             if info.frequency:
                 # Assume all mode are on same nset
                 # --------------------------------
-                info.nset = STATIC_SET
-                info.mods = self.ndisp_eig
+                info.nset  = DATA_SET
+                info.modes = modes
+
+        # mdlist = self.get_modes(nd=8, eig=12)
+        # for mode in mdlist:
+            # print(mode.freq)
+        # input()
 
     def _retrieve_set(self):
         
@@ -1323,16 +1140,28 @@ class FEMMesh:
                 self.disp_set = False
             
             self.ret_set = True
-
+    
     # Operations exposed as API
     def get_skin(self):
         return fem_operations.get_skin(self)
 
     # Operations exposed as API
+    def save_rpt(self):
+        return fem_operations.save_rpt(self)
+
+    # Operations exposed as API
+    def get_modes(self, *, nd=None, eig=None):
+        return fem_operations.get_modes(self, nd=nd, eig=eig)
+
+        # Operations exposed as API
     def load_data(self):
         return fem_operations.load_data(self)
 
     # Operations exposed as API
     def show_skin(self):
         return fem_operations.show_skin(self)
+    
+    # Operations exposed as API
+    def show_ccx(self):
+        return fem_operations.show_ccx(self)
     
